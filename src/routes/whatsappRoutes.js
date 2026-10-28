@@ -162,31 +162,19 @@ router.post('/send-quotation', auth, async (req, res) => {
                 console.warn('[User Sync on Quotation Send]:', uErr.message);
             }
 
-            // Sync to Google Contacts (awaited - result returned to frontend for acknowledgement)
-            try {
-                googleContactResult = await addToGoogleContacts({
-                    name: clientName,
-                    phone: cleanPhone,
-                    email: targetEmail || undefined,
-                    company: companyName,
-                    address: address,
-                    gstNumber: gstNumber,
-                    username: cleanPhone.slice(-8),
-                    source: 'WhatsApp Quotation Share'
-                });
-            } catch (gcErr) {
-                console.error('[Google Contacts Quotation Share Error]:', gcErr.message);
-                googleContactResult = { success: false, error: gcErr.message };
-            }
+            // Google Contacts sync omitted during WhatsApp send for maximum speed
+            googleContactResult = null;
         }
 
         res.status(200).json({ 
             success: true, 
-            msg: 'WhatsApp quotation sent & contact synced to Google Contacts!',
+            msg: 'WhatsApp quotation sent successfully!',
             clientName,
             companyName,
             phone: cleanPhone,
-            googleContactResult
+            whatsappSent,
+            whatsappError,
+            googleContactResult: null
         });
     } catch (e) {
         console.error(`[DEBUG] Exception in /send-quotation handler:`, e);
