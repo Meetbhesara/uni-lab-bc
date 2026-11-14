@@ -31,13 +31,12 @@ const getNextRefNo = async () => {
 };
 
 const User = require('../models/User'); // Import User model
-const { addToGoogleContacts } = require('../utils/googleContacts');
 
 const createQuotation = async (req, res) => {
     try {
         const { 
             enquiryId, items, status, pdfPath, htmlContent, nextFollowUp, packaging, packagingGst, discount,
-            partyName, contactPerson, email, phone, gstNumber // New party details for potential correction
+            partyName, contactPerson, email, phone, gstNumber, address
         } = req.body;
 
         if (!enquiryId) {
@@ -52,40 +51,9 @@ const createQuotation = async (req, res) => {
             return res.status(404).json({ msg: 'Enquiry not found' });
         }
 
-        // --- Synchronize Party Details into Enquiry & User ---
-        // If the admin edited party details in the quotation creation modal, apply them back
-        if (partyName) {
-            enquiry.companyName = partyName;
-            enquiry.Name = partyName; // Primary display name
-        }
-        if (contactPerson) enquiry.contactPersonName = contactPerson;
-        if (email) enquiry.email = email;
-        if (phone) enquiry.phone = phone;
-        if (gstNumber) enquiry.gstNumber = gstNumber;
-
+        // Keep original enquiry details untouched — only mark status as Processed
         enquiry.status = 'Processed';
         await enquiry.save();
-
-        // Also update or create the User record based on the email provided
-        const finalEmail = email || enquiry.email;
-
-        if (finalEmail && finalEmail !== 'N/A') {
-            try {
-                let user = await User.findOne({ phone: phone });
-                if (!user && phone && phone !== 'N/A') {
-                    // Create minimal user if not exists
-                    user = new User({
-                        email: finalEmail,
-                        phone: phone,
-                        companyName: partyName || '',
-                        contactPersonName: contactPerson || '',
-                        name: contactPerson || partyName || 'Client',
-                        gstNumber: gstNumber || ''
-                    });
-                    await user.save();
-                }
-            } catch (userErr) { console.error("Could not sync user during quotation", userErr); }
-        }
 
         // --- Generate Reference Number (Check for Revisions) ---
         let refNo;
@@ -115,6 +83,12 @@ const createQuotation = async (req, res) => {
         const newQuotation = new Quotation({
             enquiry: enquiryId,
             refNo,
+            partyName: partyName || '',
+            contactPerson: contactPerson || '',
+            email: email || '',
+            phone: phone || '',
+            address: address || '',
+            gstNumber: gstNumber || '',
             items,
             status: status || 'Pending',
             pdfPath,
@@ -135,40 +109,6 @@ const createQuotation = async (req, res) => {
 
         const saved = await newQuotation.save();
 
-        // Automatic Google Contacts Sync (with duplicate check & detailed logs)
-        try {
-            const targetPhone = phone || (enquiry && enquiry.phone);
-            const targetName = (contactPerson && contactPerson.trim())
-                || (partyName && partyName.trim())
-                || (enquiry && enquiry.contactPersonName && enquiry.contactPersonName.trim())
-                || (enquiry && enquiry.companyName && enquiry.companyName.trim())
-                || 'Client';
-            const targetEmail = email || (enquiry && enquiry.email);
-            const targetCompany = partyName || (enquiry && enquiry.companyName) || '';
-
-            if (targetPhone && targetPhone !== 'N/A') {
-                const cleanPhone = (targetPhone || '').replace(/\D/g, '');
-                try {
-                    googleContactResult = await addToGoogleContacts({
-                        name: targetName,
-                        phone: targetPhone,
-                        email: targetEmail,
-                        company: targetCompany,
-                        address: address || (enquiry && enquiry.address) || '',
-                        gstNumber: gstNumber || (enquiry && enquiry.gstNumber) || '',
-                        username: cleanPhone.length >= 8 ? cleanPhone.slice(-8) : cleanPhone,
-                        source: 'Quotation Creation'
-                    });
-                } catch (gcErr) {
-                    console.error('[Google Contacts Error in Quotation]:', gcErr.message);
-                    googleContactResult = { success: false, error: gcErr.message };
-                }
-            }
-            res.json({ ...saved.toObject(), googleContactResult });
-            return;
-        } catch (syncErr) {
-            console.error('[Google Contacts Error in Quotation]:', syncErr.message);
-        }
         res.json(saved);
     } catch (err) {
         console.error(err.message);
@@ -243,29 +183,7 @@ const updateQuotation = async (req, res) => {
 
         const updated = await quotation.save();
 
-        let googleContactResult = null;
-        const targetPhone = quotation.mobile || (quotation.enquiry && quotation.enquiry.phone);
-        if (targetPhone && targetPhone !== 'N/A') {
-            const cleanPhone = (targetPhone || '').replace(/\D/g, '');
-            const targetName = (quotation.contactPerson || quotation.partyName || (quotation.enquiry && quotation.enquiry.contactPersonName) || 'Client').trim();
-            try {
-                googleContactResult = await addToGoogleContacts({
-                    name: targetName,
-                    phone: targetPhone,
-                    email: quotation.email || (quotation.enquiry && quotation.enquiry.email),
-                    company: quotation.partyName || (quotation.enquiry && quotation.enquiry.companyName) || '',
-                    address: quotation.address || (quotation.enquiry && quotation.enquiry.address) || '',
-                    gstNumber: quotation.gstNumber || (quotation.enquiry && quotation.enquiry.gstNumber) || '',
-                    username: targetName || cleanPhone.slice(-8),
-                    source: 'Quotation Update'
-                });
-            } catch (syncErr) {
-                console.error('[Google Contacts Error in Quotation Update]:', syncErr.message);
-                googleContactResult = { success: false, error: syncErr.message };
-            }
-        }
-
-        res.json({ ...updated.toObject(), googleContactResult });
+        res.json(updated);
     } catch (err) {
         console.error(err.message);
         res.status(500).send('Server Error');
@@ -330,5 +248,120 @@ const addFollowUp = async (req, res) => {
     }
 };
 
-module.exports = { createQuotation, getQuotations, updateQuotation, deleteQuotation, addFollowUp };
+
+// ── My Quotations (Customer Portal Dashboard) ─────────────────────────────
+const getMyQuotations = async (req, res) => {
+    try {
+        const userId = req.user?.id || req.user?._id;
+        if (!userId) {
+            return res.status(401).json({ success: false, msg: 'Authentication required' });
+        }
+
+        const user = await User.findById(userId).lean();
+        if (!user) {
+            return res.status(404).json({ success: false, msg: 'User not found' });
+        }
+
+        const rawPhone = user.phone || '';
+        const cleanPhone = rawPhone.replace(/\D/g, '').slice(-10);
+        const email = (user.email || '').trim().toLowerCase();
+
+        // 1. Build matching criteria for Enquiry records
+        const queryOr = [];
+        if (cleanPhone && cleanPhone.length === 10) {
+            queryOr.push(
+                { phone: cleanPhone },
+                { phone: '+91' + cleanPhone },
+                { phone: '91' + cleanPhone },
+                { phone: '0' + cleanPhone },
+                { phone: { $regex: cleanPhone + '$' } }
+            );
+        }
+        if (email && !email.includes('@noemail.com')) {
+            queryOr.push({ email: { $regex: new RegExp('^' + email.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&') + '$', 'i') } });
+        }
+
+        if (queryOr.length === 0) {
+            return res.json({
+                success: true,
+                data: [],
+                total: 0,
+                page: 1,
+                totalPages: 0,
+                pendingCount: 0,
+                completedCount: 0
+            });
+        }
+
+        const matchingEnquiries = await Enquiry.find({ $or: queryOr }).select('_id phone email companyName contactPersonName Name address gstNumber').lean();
+        const enquiryIds = matchingEnquiries.map(e => e._id);
+
+        if (enquiryIds.length === 0) {
+            return res.json({
+                success: true,
+                data: [],
+                total: 0,
+                page: 1,
+                totalPages: 0,
+                pendingCount: 0,
+                completedCount: 0
+            });
+        }
+
+        const tab = (req.query.tab || 'pending').toLowerCase(); // 'pending' | 'completed'
+        const page = Math.max(1, parseInt(req.query.page) || 1);
+        const limit = Math.min(50, Math.max(1, parseInt(req.query.limit) || 10));
+        const skip = (page - 1) * limit;
+        const search = (req.query.search || '').trim();
+
+        // Criteria:
+        // Tab 1 ('pending'): Active/Pending quotations (NOT Done, NOT Reject)
+        // Tab 2 ('completed'): Done or Reject
+        const pendingCondition = { status: { $nin: ['Done', 'Reject'] } };
+        const completedCondition = { status: { $in: ['Done', 'Reject'] } };
+
+        const activeStatusCondition = tab === 'completed' ? completedCondition : pendingCondition;
+
+        const baseFilter = {
+            enquiry: { $in: enquiryIds },
+            ...activeStatusCondition
+        };
+
+        if (search) {
+            baseFilter.$or = [
+                { refNo: { $regex: search, $options: 'i' } },
+                { status: { $regex: search, $options: 'i' } }
+            ];
+        }
+
+        const [data, total, pendingCount, completedCount] = await Promise.all([
+            Quotation.find(baseFilter)
+                .populate('enquiry', 'Name companyName contactPersonName phone email address gstNumber')
+                .populate('items.product', 'title name price images model')
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+            Quotation.countDocuments(baseFilter),
+            Quotation.countDocuments({ enquiry: { $in: enquiryIds }, ...pendingCondition }),
+            Quotation.countDocuments({ enquiry: { $in: enquiryIds }, ...completedCondition })
+        ]);
+
+        res.json({
+            success: true,
+            data,
+            total,
+            page,
+            limit,
+            totalPages: Math.ceil(total / limit) || 1,
+            pendingCount,
+            completedCount
+        });
+    } catch (err) {
+        console.error('[getMyQuotations error]:', err);
+        res.status(500).json({ success: false, msg: 'Server error retrieving quotations' });
+    }
+};
+
+module.exports = { getMyQuotations, createQuotation, getQuotations, updateQuotation, deleteQuotation, addFollowUp };
 

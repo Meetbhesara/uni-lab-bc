@@ -19,6 +19,34 @@ router.post('/', async (req, res) => {
         }
 
         const clientAddr = (address || clientAddress || '').trim();
+        const tenDigitPhone = (phone || '').replace(/\D/g, '').slice(-10);
+
+        // --- NEW: Restrict if phone number belongs to an Admin ---
+        if (tenDigitPhone) {
+            const adminByPhone = await User.findOne({
+                $and: [
+                    {
+                        $or: [
+                            { phone: tenDigitPhone },
+                            { phone: '+91' + tenDigitPhone },
+                            { phone: '91' + tenDigitPhone },
+                            { phone: '0' + tenDigitPhone },
+                            { phone: { $regex: tenDigitPhone + '$' } }
+                        ]
+                    },
+                    {
+                        $or: [
+                            { isAdmin: true },
+                            { isSuperAdmin: true },
+                            { role: 'admin' }
+                        ]
+                    }
+                ]
+            });
+            if (adminByPhone) {
+                return res.status(400).json({ msg: 'Cannot process enquiry using administrative phone numbers' });
+            }
+        }
 
         // 2. Find or Create User
         let user = await User.findByEmail(email);

@@ -67,7 +67,16 @@ router.post('/send-quotation', auth, async (req, res) => {
                 console.log(`Quotation Found!`);
                 targetPhone = targetPhone || quotation.enquiry.phone;
                 if (!targetMessage) {
-                    targetMessage = `Hello ${quotation.enquiry.Name},\n\nHere is your quotation (Ref: ${quotation.refNo}) from Unique Engineering.`;
+                    targetMessage = `Hello *${quotation.enquiry.Name}*,\n\n` +
+                        `Please find attached your official *Quotation* (Ref: *${quotation.refNo}*) from *Unique Engineering & Unique Lab Instruments*.\n\n` +
+                        `━━━━━━━━━━━━━━━━━━━━\n` +
+                        `🏗️ *MANUFACTURER OF CIVIL LAB  EQUIPMENT*\n` +
+                        `We manufacture & supply Digital Compression Testing Machines, Cube Moulds, Soil/Bitumen Testing Equipment & Surveying Instruments delivering PAN-India.\n` +
+                        `🌐 *Explore Products Online:* https://uecivil.com\n` +
+                        `━━━━━━━━━━━━━━━━━━━━\n\n` +
+                        `Thank you! 🙏\n` +
+                        `*Unique Lab Instruments*\n` +
+                        `🌐 https://uecivil.com`;
                 }
 
                 // Always generate FRESH pdf from htmlContent
@@ -568,9 +577,9 @@ router.post('/send-invoice', auth, async (req, res) => {
         // Construct a cool, rich, formatted WhatsApp payment reminder message
         let coolReminderMsg = message;
         if (!coolReminderMsg) {
-            coolReminderMsg = `🔔 *PAYMENT REMINDER & INVOICE DETAILS*\n\n` +
+            coolReminderMsg = `🔔 *INVOICE & PAYMENT DETAILS*\n\n` +
                 `Hello *${clientName || 'Valued Client'}*,\n\n` +
-                `Greetings from *Unique Engineering*! 👋\n\n` +
+                `Greetings from *Unique Engineering & Unique Lab Instruments*! 👋\n\n` +
                 `Here are the details for your *${typeLabel}*:\n` +
                 `------------------------------------\n` +
                 `📄 *Invoice No:* ${invoiceId || 'N/A'}\n` +
@@ -581,10 +590,13 @@ router.post('/send-invoice', auth, async (req, res) => {
                 (pendingAmount ? `🔴 *Pending Balance:* ₹${Number(pendingAmount).toLocaleString('en-IN')}\n` : '') +
                 `------------------------------------\n\n` +
                 `📎 *Please find attached your Invoice PDF & Site Documents below.*\n\n` +
-                `Kindly review the documents and process the pending payment at your earliest convenience.\n\n` +
+                `Kindly review the documents and process the pending payment at your earliest convenience.\n` +
                 `If you have already made the payment, please disregard this message.\n\n` +
+                `🌐 *Explore & Order Online:* https://uecivil.com\n` +
+                `━━━━━━━━━━━━━━━━━━━━\n\n` +
                 `Thank you for your business! 🙏\n` +
-                `*Unique Engineering*`;
+                `*Unique Engineering & Unique Lab Instruments*\n` +
+                `🌐 *Website:* https://uecivil.com`;
         }
 
         console.log("[WhatsApp] Sending payment reminder & invoice " + (invoiceId || '') + " to " + phone + " via admin session admin_" + adminId);

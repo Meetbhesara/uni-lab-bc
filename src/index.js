@@ -67,6 +67,9 @@ app.use('/api/drafts', draftingWorkRoutes);
 app.use('/api/events', sseRoutes);
 app.use('/api/admin/health', healthRoutes);
 app.use('/api/catalogs', require('./routes/catalogRoutes'));
+const sitemapRoutes = require('./routes/sitemapRoutes');
+app.use('/', sitemapRoutes);
+app.use('/api', sitemapRoutes);
 
 // Dynamically serve vehicle-master documents based on USE_NAS flag
 const useNasFlag = process.env.USE_NAS;
@@ -149,8 +152,20 @@ const ensureDirectories = () => {
 ensureDirectories();
 
 // Master Module Static Routes (Handles NAS or Local based on USE_NAS)
+const serveVehicleUploadsFallback = (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const reqFile = path.basename(req.path);
+    const unknownPath = path.join(vehicleMasterUploadPath, 'unknown', reqFile);
+    if (fs.existsSync(unknownPath)) {
+        return res.sendFile(unknownPath);
+    }
+    next();
+};
+
 app.use('/uploads/vehicle_master', exprees.static(vehicleMasterUploadPath));
+app.use('/uploads/vehicle_master', serveVehicleUploadsFallback);
 app.use('/api/uploads/vehicle_master', exprees.static(vehicleMasterUploadPath));
+app.use('/api/uploads/vehicle_master', serveVehicleUploadsFallback);
 
 app.use('/uploads/employee_master', exprees.static(employeeMasterUploadPath));
 app.use('/api/uploads/employee_master', exprees.static(employeeMasterUploadPath));

@@ -1,9 +1,11 @@
-﻿const express = require('express');
+const express = require('express');
 const router = express.Router();
 const quotationController = require('../controllers/quotationController');
 const { sendFollowUpReminders } = require('../cron/followUpCron');
+const auth = require('../middlewares/auth');
 
 router.post('/', quotationController.createQuotation);
+
 // Dashboard fast-stats: counts only, no full documents
 router.get('/stats', async (req, res) => {
     try {
@@ -18,6 +20,10 @@ router.get('/stats', async (req, res) => {
         res.status(500).json({ success: false, message: err.message });
     }
 });
+
+// Customer Portal: Get quotations sent to the logged-in customer (with pagination & 2 tabs: Pending vs Done/Reject)
+router.get('/my', auth, quotationController.getMyQuotations);
+
 router.get('/', quotationController.getQuotations);
 router.get('/test-followup-cron', async (req, res) => {
     try {
@@ -32,5 +38,3 @@ router.delete('/:id', quotationController.deleteQuotation);
 router.post('/:id/follow-up', quotationController.addFollowUp);
 
 module.exports = router;
-
-

@@ -831,6 +831,7 @@ const getSchedules = async (req, res) => {
         }
 
         // Date-wise filtering
+        let dateFilter = null;
         if (date) {
             const [year, month, day] = date.split('T')[0].split('-');
             const dStart = new Date();
@@ -844,14 +845,32 @@ const getSchedules = async (req, res) => {
             today.setHours(0, 0, 0, 0);
 
             if (dStart.getTime() === today.getTime()) {
-                // If query is today, fetch today AND future data!
-                filter.scheduleDate = { $gte: dStart };
+                dateFilter = { $gte: dStart };
             } else {
-                // If past date (or specific future date selected via calendar), fetch ONLY that specific day
-                filter.scheduleDate = { $gte: dStart, $lt: nextDay };
+                dateFilter = { $gte: dStart, $lt: nextDay };
             }
-        } else if (startDate && endDate) {
-            filter.scheduleDate = { $gte: new Date(startDate), $lte: new Date(endDate) };
+        } else if (startDate || endDate) {
+            dateFilter = {};
+            if (startDate) dateFilter.$gte = new Date(startDate);
+            if (endDate) {
+                const endD = new Date(endDate);
+                endD.setHours(23, 59, 59, 999);
+                dateFilter.$lte = endD;
+            }
+        }
+
+        if (dateFilter) {
+            if (req.query.invoiceStatus === 'Closed') {
+                filter.$and = filter.$and || [];
+                filter.$and.push({
+                    $or: [
+                        { closedDate: dateFilter },
+                        { scheduleDate: dateFilter }
+                    ]
+                });
+            } else {
+                filter.scheduleDate = dateFilter;
+            }
         }
 
         if (client) filter.client = client;
@@ -889,10 +908,13 @@ const getSchedules = async (req, res) => {
                 filter.closedDate = { $in: [null, '', undefined] };
                 filter.invoiceStatus = { $nin: ['Closed', 'Completed'] };
             } else if (req.query.invoiceStatus === 'Closed') {
-                filter.$or = [
-                    { invoiceStatus: { $in: ['Closed', 'Completed'] } },
-                    { closedDate: { $exists: true, $ne: null, $ne: '' } }
-                ];
+                filter.$and = filter.$and || [];
+                filter.$and.push({
+                    $or: [
+                        { invoiceStatus: { $in: ['Closed', 'Completed'] } },
+                        { closedDate: { $exists: true, $ne: null, $ne: '' } }
+                    ]
+                });
             } else if (req.query.invoiceStatus === 'Reminder') {
                 filter.$or = [
                     { invoiceStatus: { $in: ['Proforma', 'Final'] } },

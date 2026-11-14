@@ -282,7 +282,7 @@ const phoneLogin = async (req, res) => {
 };
 
 const phoneRegister = async (req, res) => {
-    const { phone, email, name, companyName, contactPersonName, gstNumber, address, clientAddress } = req.body;
+    const { phone, email, name, companyName, contactPersonName, gstNumber, address, clientAddress, password } = req.body;
 
     if (!phone) {
         return res.status(400).json({ msg: 'Please enter phone number' });
@@ -311,13 +311,23 @@ const phoneRegister = async (req, res) => {
             }
         }
 
+        let hashedPassword = undefined;
+        if (password && password.trim().length >= 4) {
+            const salt = await bcrypt.genSalt(10);
+            hashedPassword = await bcrypt.hash(password.trim(), salt);
+        }
+
+        const finalAddress = address || clientAddress || '';
+
         user = new User({
             phone,
             email: email ? email.toLowerCase() : `${phone}@noemail.com`,
             name: name || contactPersonName || companyName || 'Client',
-            companyName,
-            contactPersonName,
-            gstNumber
+            companyName: companyName || '',
+            contactPersonName: contactPersonName || '',
+            gstNumber: gstNumber || '',
+            address: finalAddress,
+            password: hashedPassword
         });
 
         await user.save();
@@ -344,7 +354,22 @@ const phoneRegister = async (req, res) => {
             { expiresIn: process.env.JWT_EXPIRE || '365d' },
             (err, token) => {
                 if (err) throw err;
-                res.json({ token, user: { id: user.id, name: user.name, email: user.email, phone: user.phone, isAdmin: user.isAdmin, companyName: user.companyName, contactPersonName: user.contactPersonName, gstNumber: user.gstNumber } });
+                res.json({
+                    success: true,
+                    token,
+                    user: {
+                        id: user.id,
+                        _id: user._id,
+                        name: user.name,
+                        email: user.email,
+                        phone: user.phone,
+                        isAdmin: user.isAdmin,
+                        companyName: user.companyName,
+                        contactPersonName: user.contactPersonName,
+                        gstNumber: user.gstNumber,
+                        address: user.address
+                    }
+                });
             }
         );
     } catch (err) {
@@ -1211,7 +1236,476 @@ const syncUsersToGoogleContactsHandler = async (req, res) => {
     }
 };
 
+
+// ── Unified 10-Digit Mobile Clean & Multi-Branch Auth ────────────────────────
+const cleanTenDigitPhone = (raw) => {
+    if (!raw) return '';
+    const digits = String(raw).replace(/\D/g, '');
+    return digits.slice(-10);
+};
+
+// 1. Check Phone Status (Step 1)
+const checkPhoneStatus = async (req, res) => {
+    try {
+        const { phone } = req.body;
+        const cleanPhone = cleanTenDigitPhone(phone);
+        if (!cleanPhone || cleanPhone.length !== 10) {
+            return res.status(400).json({ success: false, msg: 'Please enter a valid 10-digit mobile number' });
+        }
+
+        const user = await User.findOne({
+            $or: [
+                { phone: cleanPhone },
+                { phone: '+91' + cleanPhone },
+                { phone: '91' + cleanPhone },
+                { phone: '0' + cleanPhone },
+                { phone: { $regex: cleanPhone + '$' } }
+            ]
+        });
+
+        if (!user) {
+            return res.json({
+                success: true,
+                role: 'user',
+                hasAccount: false,
+                hasPassword: false,
+                isNewUser: true,
+                phone: cleanPhone
+            });
+        }
+
+        const isAdminUser = Boolean(user.isAdmin || user.isSuperAdmin || (user.role && String(user.role).toLowerCase().includes('admin')));
+
+        if (isAdminUser) {
+            return res.json({
+                success: true,
+                role: 'admin',
+                isAdmin: true,
+                requiresVerification: true,
+                hasAccount: true,
+                phone: cleanPhone
+            });
+        }
+
+        const hasPassword = Boolean(user.password && user.password.length > 5);
+        return res.json({
+            success: true,
+            role: 'user',
+            hasAccount: true,
+            hasPassword: hasPassword,
+            name: user.name || user.contactPersonName || '',
+            companyName: user.companyName || '',
+            address: user.address || '',
+            gstNumber: user.gstNumber || '',
+            phone: cleanPhone
+        });
+    } catch (err) {
+        console.error('checkPhoneStatus error:', err);
+        res.status(500).json({ success: false, msg: 'Server Error checking phone' });
+    }
+};
+
+// 2. Send Admin Mobile OTP (Requires matching Email)
+const sendAdminMobileOtp = async (req, res) => {
+    try {
+        const { phone, email } = req.body;
+        const cleanPhone = cleanTenDigitPhone(phone);
+        if (!cleanPhone || cleanPhone.length !== 10) {
+            return res.status(400).json({ success: false, msg: 'Please enter a valid 10-digit mobile number' });
+        }
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return res.status(400).json({ success: false, msg: 'Please enter a valid email address' });
+        }
+
+        const user = await User.findOne({
+            $or: [
+                { phone: cleanPhone },
+                { phone: '+91' + cleanPhone },
+                { phone: '91' + cleanPhone },
+                { phone: '0' + cleanPhone },
+                { phone: { $regex: cleanPhone + '$' } }
+            ]
+        });
+
+        if (!user) {
+            return res.status(403).json({ success: false, msg: 'Access restricted: Verification failed' });
+        }
+
+        const isAdminUser = Boolean(user.isAdmin || user.isSuperAdmin || (user.role && String(user.role).toLowerCase().includes('admin')));
+        if (!isAdminUser) {
+            return res.status(403).json({ success: false, msg: 'Access restricted: Verification failed' });
+        }
+
+        // Email validation: must match registered admin email
+        const targetEmail = (user.email || '').trim().toLowerCase();
+        const inputEmail = email.trim().toLowerCase();
+        if (targetEmail !== inputEmail) {
+            return res.status(403).json({ success: false, msg: 'Access restricted: Verification failed' });
+        }
+
+        // Location Check
+        try {
+            await checkUserLocation(user, req.body);
+        } catch (locErr) {
+            return res.status(403).json({ success: false, msg: locErr.message });
+        }
+
+        const otp = Math.floor(1000 + Math.random() * 9000).toString();
+        user.otp = otp;
+        user.otpExpires = Date.now() + 10 * 60 * 1000; // 10 minutes
+        await user.save();
+
+        let whatsappStatus = 'sent';
+        try {
+            const targetPhone = user.phone || cleanPhone;
+            const msg = `Your Unique Engineering verification OTP is: *${otp}*\nValid for 10 minutes. Do not share this code.`;
+            await sendWhatsapp(targetPhone, msg, null, true);
+        } catch (wsErr) {
+            console.error('WhatsApp Send Failure for Verification OTP:', wsErr.message);
+            whatsappStatus = 'failed';
+        }
+
+        res.json({
+            success: true,
+            msg: whatsappStatus === 'sent'
+                ? `OTP sent to WhatsApp linked to ${cleanPhone}`
+                : 'WhatsApp service is currently offline. Please try again or use 2FA.',
+            whatsappStatus,
+            is2FAEnabled: Boolean(user.isTwoFactorEnabled)
+        });
+    } catch (err) {
+        console.error('sendAdminMobileOtp error:', err);
+        res.status(500).json({ success: false, msg: 'Server Error sending Verification OTP' });
+    }
+};
+
+// 3. Verify Admin Mobile OTP
+const verifyAdminMobileOtp = async (req, res) => {
+    try {
+        const { phone, email, otp } = req.body;
+        const cleanPhone = cleanTenDigitPhone(phone);
+        if (!cleanPhone || !email || !otp) {
+            return res.status(400).json({ success: false, msg: 'Missing phone, email, or OTP code' });
+        }
+
+        const user = await User.findOne({
+            $or: [
+                { phone: cleanPhone },
+                { phone: '+91' + cleanPhone },
+                { phone: '91' + cleanPhone },
+                { phone: '0' + cleanPhone },
+                { phone: { $regex: cleanPhone + '$' } }
+            ]
+        });
+
+        if (!user || (!user.isAdmin && !user.isSuperAdmin)) {
+            return res.status(403).json({ success: false, msg: 'Access restricted: Verification failed' });
+        }
+
+        if ((user.email || '').trim().toLowerCase() !== email.trim().toLowerCase()) {
+            return res.status(403).json({ success: false, msg: 'Access restricted: Verification failed' });
+        }
+
+        if (!user.otp || user.otp !== String(otp).trim() || user.otpExpires < Date.now()) {
+            return res.status(400).json({ success: false, msg: 'Invalid or expired OTP. Please try again.' });
+        }
+
+        // Location Check
+        try {
+            await checkUserLocation(user, req.body);
+        } catch (locErr) {
+            return res.status(403).json({ success: false, msg: locErr.message });
+        }
+
+        user.otp = undefined;
+        user.otpExpires = undefined;
+        await user.save();
+
+        const payload = { id: user.id, isAdmin: user.isAdmin, isSuperAdmin: user.isSuperAdmin };
+        jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRE || '365d' }, async (err, token) => {
+            if (err) throw err;
+            await recordAdminLogin(user, req);
+            res.json({
+                success: true,
+                token,
+                user: {
+                    id: user.id,
+                    _id: user._id,
+                    name: user.name,
+                    email: user.email,
+                    phone: user.phone,
+                    isAdmin: user.isAdmin,
+                    isSuperAdmin: user.isSuperAdmin,
+                    permissions: user.permissions,
+                    companyName: user.companyName,
+                    contactPersonName: user.contactPersonName,
+                    gstNumber: user.gstNumber
+                }
+            });
+        });
+    } catch (err) {
+        console.error('verifyAdminMobileOtp error:', err);
+        res.status(500).json({ success: false, msg: 'Server Error verifying Admin OTP' });
+    }
+};
+
+// 4. Regular User Password Login
+const userPasswordLogin = async (req, res) => {
+    try {
+        const { phone, password } = req.body;
+        const cleanPhone = cleanTenDigitPhone(phone);
+        if (!cleanPhone || cleanPhone.length !== 10) {
+            return res.status(400).json({ success: false, msg: 'Please enter a valid 10-digit mobile number' });
+        }
+        if (!password) {
+            return res.status(400).json({ success: false, msg: 'Please enter your password' });
+        }
+
+        const user = await User.findOne({
+            $or: [
+                { phone: cleanPhone },
+                { phone: '+91' + cleanPhone },
+                { phone: '91' + cleanPhone },
+                { phone: '0' + cleanPhone },
+                { phone: { $regex: cleanPhone + '$' } }
+            ]
+        });
+
+        if (!user) {
+            return res.status(404).json({ success: false, msg: 'User account not found for this mobile number.' });
+        }
+
+        if (user.isAdmin || user.isSuperAdmin) {
+            return res.status(403).json({ success: false, msg: 'Administrative account. Please use Admin verification.' });
+        }
+
+        if (!user.password) {
+            return res.status(400).json({
+                success: false,
+                needsPasswordSetup: true,
+                msg: 'No password set for this account yet. Please create a password.'
+            });
+        }
+
+        const isMatch = await bcrypt.compare(password, user.password);
+        if (!isMatch) {
+            return res.status(400).json({ success: false, msg: 'Incorrect password. Please try again.' });
+        }
+
+        const payload = { id: user.id, isAdmin: false, isSuperAdmin: false };
+        jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRE || '365d' }, (err, token) => {
+            if (err) throw err;
+            res.json({
+                success: true,
+                token,
+                user: {
+                    id: user.id,
+                    _id: user._id,
+                    name: user.name,
+                    email: user.email,
+                    phone: user.phone,
+                    companyName: user.companyName,
+                    contactPersonName: user.contactPersonName,
+                    gstNumber: user.gstNumber,
+                    address: user.address,
+                    isAdmin: false,
+                    isSuperAdmin: false
+                }
+            });
+        });
+    } catch (err) {
+        console.error('userPasswordLogin error:', err);
+        res.status(500).json({ success: false, msg: 'Server Error during password login' });
+    }
+};
+
+// 5. Set User Password (First time setup or new user registration)
+const setUserPassword = async (req, res) => {
+    try {
+        const { phone, password, name, companyName, address, gstNumber, email } = req.body;
+        const cleanPhone = cleanTenDigitPhone(phone);
+        if (!cleanPhone || cleanPhone.length !== 10) {
+            return res.status(400).json({ success: false, msg: 'Please enter a valid 10-digit mobile number' });
+        }
+        if (!password || password.length < 6) {
+            return res.status(400).json({ success: false, msg: 'Password must be at least 6 characters long' });
+        }
+
+        let user = await User.findOne({
+            $or: [
+                { phone: cleanPhone },
+                { phone: '+91' + cleanPhone },
+                { phone: '91' + cleanPhone },
+                { phone: '0' + cleanPhone },
+                { phone: { $regex: cleanPhone + '$' } }
+            ]
+        });
+
+        const salt = await bcrypt.genSalt(10);
+        const hashedPassword = await bcrypt.hash(password, salt);
+
+        if (user) {
+            if (user.isAdmin || user.isSuperAdmin) {
+                return res.status(403).json({ success: false, msg: 'Cannot modify administrative password from here.' });
+            }
+            user.password = hashedPassword;
+            if (name) {
+                user.name = name;
+                user.contactPersonName = name;
+            }
+            if (companyName) user.companyName = companyName;
+            if (address) user.address = address;
+            if (gstNumber) user.gstNumber = gstNumber;
+            if (email && email.includes('@')) user.email = email.trim().toLowerCase();
+            await user.save();
+        } else {
+            const userEmail = (email && email.includes('@')) ? email.trim().toLowerCase() : (cleanPhone + '@noemail.com');
+            user = new User({
+                phone: cleanPhone,
+                email: userEmail,
+                name: name || companyName || 'Client',
+                contactPersonName: name || '',
+                companyName: companyName || '',
+                address: address || '',
+                gstNumber: gstNumber || '',
+                password: hashedPassword,
+                isAdmin: false,
+                isSuperAdmin: false
+            });
+            await user.save();
+        }
+
+        const payload = { id: user.id, isAdmin: false, isSuperAdmin: false };
+        jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRE || '365d' }, (err, token) => {
+            if (err) throw err;
+            res.json({
+                success: true,
+                msg: 'Password saved successfully! Logged in.',
+                token,
+                user: {
+                    id: user.id,
+                    _id: user._id,
+                    name: user.name,
+                    email: user.email,
+                    phone: user.phone,
+                    companyName: user.companyName,
+                    contactPersonName: user.contactPersonName,
+                    gstNumber: user.gstNumber,
+                    address: user.address,
+                    isAdmin: false,
+                    isSuperAdmin: false
+                }
+            });
+        });
+    } catch (err) {
+        console.error('setUserPassword error:', err);
+        res.status(500).json({ success: false, msg: 'Server Error setting password' });
+    }
+};
+
+
+// ── Customer Portal: Update My Profile ──────────────────────────────────
+const updateMyProfile = async (req, res) => {
+    try {
+        const userId = req.user?.id || req.user?._id;
+        if (!userId) {
+            return res.status(401).json({ success: false, msg: 'Authentication required' });
+        }
+
+        const { name, contactPersonName, companyName, gstNumber, address, email } = req.body;
+
+        const user = await User.findById(userId);
+        if (!user) {
+            return res.status(404).json({ success: false, msg: 'User not found' });
+        }
+
+        if (name !== undefined) user.name = name.trim();
+        if (contactPersonName !== undefined) user.contactPersonName = contactPersonName.trim();
+        if (companyName !== undefined) user.companyName = companyName.trim();
+        if (gstNumber !== undefined) user.gstNumber = gstNumber.trim().toUpperCase();
+        if (address !== undefined) user.address = address.trim();
+
+        if (email && email.trim() && email.trim().toLowerCase() !== (user.email || '').toLowerCase()) {
+            const cleanEmail = email.trim().toLowerCase();
+            const existing = await User.findOne({ email: cleanEmail, _id: { $ne: userId } });
+            if (existing) {
+                return res.status(400).json({ success: false, msg: 'Email is already in use by another account' });
+            }
+            user.email = cleanEmail;
+        }
+
+        await user.save();
+
+        const safeUser = {
+            id: user._id,
+            _id: user._id,
+            name: user.name,
+            contactPersonName: user.contactPersonName,
+            companyName: user.companyName,
+            email: user.email,
+            phone: user.phone,
+            gstNumber: user.gstNumber,
+            address: user.address,
+            isAdmin: Boolean(user.isAdmin),
+            isSuperAdmin: Boolean(user.isSuperAdmin)
+        };
+
+        res.json({ success: true, msg: 'Profile updated successfully!', user: safeUser });
+    } catch (err) {
+        console.error('[updateMyProfile error]:', err);
+        res.status(500).json({ success: false, msg: 'Server error updating profile' });
+    }
+};
+
+// ── Customer Portal: Change Password ────────────────────────────────────
+const changePassword = async (req, res) => {
+    try {
+        const userId = req.user?.id || req.user?._id;
+        if (!userId) {
+            return res.status(401).json({ success: false, msg: 'Authentication required' });
+        }
+
+        const { currentPassword, newPassword } = req.body;
+
+        if (!newPassword || newPassword.length < 6) {
+            return res.status(400).json({ success: false, msg: 'New password must be at least 6 characters long' });
+        }
+
+        const user = await User.findById(userId);
+        if (!user) {
+            return res.status(404).json({ success: false, msg: 'User not found' });
+        }
+
+        // If user already had a password set, verify currentPassword
+        if (user.password) {
+            if (!currentPassword) {
+                return res.status(400).json({ success: false, msg: 'Current password is required to set a new password' });
+            }
+            const isMatch = await bcrypt.compare(currentPassword, user.password);
+            if (!isMatch) {
+                return res.status(400).json({ success: false, msg: 'Current password is incorrect' });
+            }
+        }
+
+        const salt = await bcrypt.genSalt(10);
+        user.password = await bcrypt.hash(newPassword, salt);
+        await user.save();
+
+        res.json({ success: true, msg: 'Password updated successfully!' });
+    } catch (err) {
+        console.error('[changePassword error]:', err);
+        res.status(500).json({ success: false, msg: 'Server error changing password' });
+    }
+};
+
 module.exports = {
+    updateMyProfile,
+    changePassword,
+  checkPhoneStatus,
+  sendAdminMobileOtp,
+  verifyAdminMobileOtp,
+  userPasswordLogin,
+  setUserPassword,
   syncUsersToGoogleContactsHandler,
 
   updateAdmin, register, login, phoneLogin, phoneRegister, getUserByPhone, sendOtp, verifyOtp, sendAdminOtp, verifyAdminOtp, createAdmin, setup2FA, verifyAndEnable2FA, loginWith2FA, resetWithBackupCode, getAdmins, updateAdminPermissions, getMe, getUsers, updateUser, getGeofenceSettings, updateGeofenceSettings, getAdminLoginReport, logout, deleteAccount };

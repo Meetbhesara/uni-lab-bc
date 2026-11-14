@@ -2,9 +2,12 @@ const express = require('express');
 const router = express.Router();
 const auth = require('../middlewares/auth');
 const checkPermission = require('../middlewares/checkPermission');
-const { register, login, phoneLogin, phoneRegister, getUserByPhone, sendOtp, verifyOtp, sendAdminOtp, verifyAdminOtp, createAdmin, getAdmins, updateAdminPermissions, updateAdmin, setup2FA, verifyAndEnable2FA, loginWith2FA, resetWithBackupCode, getMe, getUsers, updateUser, getGeofenceSettings, updateGeofenceSettings, getAdminLoginReport, logout, deleteAccount, syncUsersToGoogleContactsHandler } = require('../controllers/authController');
+const { register, login, phoneLogin, phoneRegister, getUserByPhone, sendOtp, verifyOtp, sendAdminOtp, verifyAdminOtp, createAdmin, getAdmins, updateAdminPermissions, updateAdmin, setup2FA, verifyAndEnable2FA, loginWith2FA, resetWithBackupCode, getMe, getUsers, updateUser, getGeofenceSettings, updateGeofenceSettings, getAdminLoginReport, logout, deleteAccount, syncUsersToGoogleContactsHandler, updateMyProfile, changePassword, checkPhoneStatus, sendAdminMobileOtp, verifyAdminMobileOtp, userPasswordLogin, setUserPassword } = require('../controllers/authController');
+const { authRateLimiter } = require('../middlewares/authRateLimiter');
 
 router.get('/me', auth, getMe);
+router.put('/profile', auth, updateMyProfile);
+router.put('/change-password', auth, changePassword);
 router.post('/logout', auth, logout);
 
 router.post('/register', register);
@@ -42,5 +45,13 @@ router.post('/geofence', auth, updateGeofenceSettings);
 
 // Admin Login Attendance Report
 router.get('/admin-login-report', auth, checkPermission('employeeMaster_adminReport', 'read'), getAdminLoginReport);
+
+
+// ── Unified 10-Digit Mobile Auth (Protected by 15-Minute Window Rate Limiter) ──
+router.post('/check-phone', authRateLimiter, checkPhoneStatus);
+router.post('/send-admin-mobile-otp', authRateLimiter, sendAdminMobileOtp);
+router.post('/verify-admin-mobile-otp', authRateLimiter, verifyAdminMobileOtp);
+router.post('/user-password-login', authRateLimiter, userPasswordLogin);
+router.post('/set-user-password', authRateLimiter, setUserPassword);
 
 module.exports = router;

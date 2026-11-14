@@ -3,7 +3,8 @@ const router = express.Router();
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const { storeVehicleMaster, getVehicles, updateVehicleMaster, deleteVehicleMaster, getVehicleByBarcode } = require('../controllers/vehicleMasterController');
+const VehicleMaster = require('../models/VehicleMaster');
+const { storeVehicleMaster, getVehicles, updateVehicleMaster, deleteVehicleMaster, getVehicleByBarcode, renewPuc, renewInsurance } = require('../controllers/vehicleMasterController');
 
 // - Which fields go into which subfolder -
 const PURCHASE_FIELDS = ['purchaseAadharDoc', 'purchasePanDoc', 'purchaseOldRc', 'purchaseOldPuc'];
@@ -17,14 +18,22 @@ const getSubfolder = (fieldname) => {
 
 // - Dynamic Storage -
 const storage = multer.diskStorage({
-    destination: (req, file, cb) => {
+    destination: async (req, file, cb) => {
         const useNas   = process.env.USE_NAS;
         let nasBase    = process.env.NAS_BASE_PATH  || '/app/storage';
         const localBase = process.env.LOCAL_BASE_PATH || './uploads';
 
         if (useNas === 'true' && !nasBase.startsWith('/')) nasBase = '/' + nasBase;
 
-        const vehicleNum = (req.body.vehicleNumber || 'unknown')
+        let rawNum = req.body?.vehicleNumber;
+        if (!rawNum && req.params?.id) {
+            try {
+                const existing = await VehicleMaster.findById(req.params.id).select('vehicleNumber');
+                if (existing?.vehicleNumber) rawNum = existing.vehicleNumber;
+            } catch (_) {}
+        }
+
+        const vehicleNum = (rawNum || 'unknown')
             .trim().replace(/[^a-z0-9]/gi, '_').toLowerCase();
 
         const subfolder = getSubfolder(file.fieldname);
@@ -82,6 +91,8 @@ const normaliseFiles = (req, res, next) => {
 
 router.post('/',      vehicleUpload, normaliseFiles, storeVehicleMaster);
 router.put('/:id',   vehicleUpload, normaliseFiles, updateVehicleMaster);
+router.post('/:id/renew-puc',        vehicleUpload, normaliseFiles, renewPuc);
+router.post('/:id/renew-insurance',  vehicleUpload, normaliseFiles, renewInsurance);
 router.get('/barcode/:barcode', getVehicleByBarcode);
 router.get('/',      getVehicles);
 router.delete('/:id', deleteVehicleMaster);

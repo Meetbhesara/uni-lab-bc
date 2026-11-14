@@ -24,6 +24,12 @@ const FollowUpSchema = new mongoose.Schema({
 const QuotationSchema = new mongoose.Schema({
     enquiry: { type: mongoose.Schema.Types.ObjectId, ref: 'Enquiry', required: true },
     refNo: { type: String }, // e.g. \"000001-2026\"
+    partyName: { type: String },
+    contactPerson: { type: String },
+    email: { type: String },
+    phone: { type: String },
+    address: { type: String },
+    gstNumber: { type: String },
     items: [QuotationItemSchema],
     subTotal: { type: Number },
     discount: { type: Number, default: 0 }, // Flat discount amount
