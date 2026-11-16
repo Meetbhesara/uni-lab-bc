@@ -63,8 +63,8 @@ const generateSitemapXml = async () => {
         lastmod: today
     }));
 
-    // 4. Dynamic Products directly from MongoDB (automatically includes all future products with zero code changes)
-    const products = await Product.find({}, '_id name category alternativeNames updatedAt createdAt').lean();
+    // 4. Dynamic Products directly from MongoDB (uses SEO slug for rich keyword indexing, fallback to _id)
+    const products = await Product.find({}, '_id name slug category alternativeNames updatedAt createdAt').lean();
 
     const productPages = products.map(product => {
         let lastmod = today;
@@ -74,8 +74,10 @@ const generateSitemapXml = async () => {
             try { lastmod = new Date(product.createdAt).toISOString().split('T')[0]; } catch (e) {}
         }
 
+        const productSlug = product.slug || product._id;
+
         return {
-            loc: `https://uecivil.com/products/${product._id}`,
+            loc: `https://uecivil.com/products/${productSlug}`,
             priority: '0.85',
             changefreq: 'weekly',
             lastmod: lastmod
@@ -136,4 +138,3 @@ module.exports = {
     generateSitemapXml,
     invalidateSitemapCache
 };
-

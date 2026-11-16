@@ -16,6 +16,8 @@ app.use(apiTracker);
 connectDB().then(() => {
     const { autoGenerateMonthSchedules } = require('./utils/monthScheduleGenerator');
     autoGenerateMonthSchedules();
+    const { ensureProductSlugs } = require('./utils/slugify');
+    ensureProductSlugs();
 });
 
 const productRoutes = require('./routes/productRoutes');
@@ -70,6 +72,10 @@ app.use('/api/catalogs', require('./routes/catalogRoutes'));
 const sitemapRoutes = require('./routes/sitemapRoutes');
 app.use('/', sitemapRoutes);
 app.use('/api', sitemapRoutes);
+
+// Server-side Bot Pre-Rendering for SEO (Googlebot, Bingbot, Social Crawlers)
+const { handleBotSsr } = require('./controllers/seoRenderer');
+app.use(handleBotSsr);
 
 // Dynamically serve vehicle-master documents based on USE_NAS flag
 const useNasFlag = process.env.USE_NAS;

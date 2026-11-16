@@ -2,6 +2,13 @@ const mongoose = require('mongoose');
 
 const ProductSchema = new mongoose.Schema({
     name: { type: String, required: true },
+    slug: {
+        type: String,
+        trim: true,
+        lowercase: true,
+        sparse: true,
+        unique: true
+    },
     description: { type: String, required: true },
     category: { type: String, required: true },
     details: { type: Map, of: String }, // Assuming key-value pairs
@@ -36,6 +43,19 @@ const ProductSchema = new mongoose.Schema({
         stock: { type: Number, default: 0 }
     }],
     createdAt: { type: Date, default: Date.now }
+});
+
+// ── Pre-Save Hook: Auto-generate unique slug if not present ──────────
+ProductSchema.pre('save', async function (next) {
+    if ((this.isNew || this.isModified('name')) && !this.slug && this.name) {
+        try {
+            const { generateUniqueSlug } = require('../utils/slugify');
+            this.slug = await generateUniqueSlug(this.name, this.constructor, this._id);
+        } catch (err) {
+            console.error('[ProductSchema pre-save] Error generating slug:', err.message);
+        }
+    }
+    next();
 });
 
 // ── Indexes (fixes p95=3.2s under load) ───────────────────────────────

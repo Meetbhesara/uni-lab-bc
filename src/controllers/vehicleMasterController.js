@@ -89,8 +89,10 @@ const generateNextVehicleIdAndBarcode = async (preferredId) => {
 const storeVehicleMaster = async (req, res) => {
     try {
         const {
-            vehicleId: reqVehicleId, barcode: reqBarcode, vehicleNumber, vehicleName,
-            rcBookNumber, insuranceStartDate, insuranceDate, pucStartDate, pucDate, serviceDate,
+            vehicleId: reqVehicleId, barcode: reqBarcode, vehicleNumber, vehicleName, vehicleNickName,
+            rcBookNumber, rcBookStartDate, rcBookExpiryDate,
+            insurancePolicyNumber, insuranceStartDate, insuranceDate,
+            pucNumber, pucStartDate, pucDate, serviceDate,
             logInName, primaryPhotoName, primaryType,
             purchaseInfo: rawPurchaseInfo,
             sellInfo:     rawSellInfo,
@@ -151,7 +153,7 @@ const storeVehicleMaster = async (req, res) => {
         const initialInsuranceHistory = [];
         if (insurancePhotoData || insuranceDate) {
             initialInsuranceHistory.push({
-                policyNumber: rcBookNumber || '',
+                policyNumber: insurancePolicyNumber || rcBookNumber || '',
                 startDate: insuranceStartDate || null,
                 expiryDate: insuranceDate || null,
                 document: insurancePhotoData || null,
@@ -163,6 +165,7 @@ const storeVehicleMaster = async (req, res) => {
         const initialPucHistory = [];
         if (pucPhotoData || pucDate) {
             initialPucHistory.push({
+                certificateNumber: pucNumber || '',
                 startDate: pucStartDate || null,
                 expiryDate: pucDate || null,
                 document: pucPhotoData || null,
@@ -174,8 +177,10 @@ const storeVehicleMaster = async (req, res) => {
         const record = new VehicleMaster({
             vehicleId,
             barcode,
-            vehicleNumber, vehicleName,
-            rcBookNumber, insuranceStartDate, insuranceDate, pucStartDate, pucDate, serviceDate, logInName,
+            vehicleNumber, vehicleName, vehicleNickName,
+            rcBookNumber, rcBookStartDate, rcBookExpiryDate,
+            insurancePolicyNumber, insuranceStartDate, insuranceDate,
+            pucNumber, pucStartDate, pucDate, serviceDate, logInName,
             isSold:           isSold === 'true' || isSold === true,
             purchaseInfo,
             purchaseAadharDoc: purchaseAadharData,
@@ -235,8 +240,10 @@ const updateVehicleMaster = async (req, res) => {
     try {
         const _id = req.params.id;
         const {
-            vehicleId, barcode, vehicleNumber, vehicleName,
-            rcBookNumber, insuranceStartDate, insuranceDate, pucStartDate, pucDate, serviceDate, logInName,
+            vehicleId, barcode, vehicleNumber, vehicleName, vehicleNickName,
+            rcBookNumber, rcBookStartDate, rcBookExpiryDate,
+            insurancePolicyNumber, insuranceStartDate, insuranceDate,
+            pucNumber, pucStartDate, pucDate, serviceDate, logInName,
             existingVehiclePhotos, primaryPhotoUrl, primaryPhotoName, primaryType,
             purchaseInfo: rawPurchaseInfo,
             sellInfo:     rawSellInfo,
@@ -271,7 +278,12 @@ const updateVehicleMaster = async (req, res) => {
         }
         if (vehicleNumber      !== undefined) record.vehicleNumber      = vehicleNumber;
         if (vehicleName        !== undefined) record.vehicleName        = vehicleName;
+        if (vehicleNickName    !== undefined) record.vehicleNickName    = vehicleNickName;
         if (rcBookNumber       !== undefined) record.rcBookNumber       = rcBookNumber;
+        if (rcBookStartDate    !== undefined) record.rcBookStartDate    = rcBookStartDate;
+        if (rcBookExpiryDate   !== undefined) record.rcBookExpiryDate   = rcBookExpiryDate;
+        if (insurancePolicyNumber !== undefined) record.insurancePolicyNumber = insurancePolicyNumber;
+        if (pucNumber          !== undefined) record.pucNumber          = pucNumber;
 
         // ── Insurance history preservation on change ──────────────────────────
         if (!record.insuranceHistory) record.insuranceHistory = [];
@@ -282,7 +294,7 @@ const updateVehicleMaster = async (req, res) => {
             const alreadyArchived = record.insuranceHistory.some(h => prevUrl && h.document?.url === prevUrl);
             if (!alreadyArchived) {
                 record.insuranceHistory.push({
-                    policyNumber: record.rcBookNumber || '',
+                    policyNumber: record.insurancePolicyNumber || record.rcBookNumber || '',
                     startDate: record.insuranceStartDate || null,
                     expiryDate: record.insuranceDate || null,
                     document: (record.insurancePhoto && record.insurancePhoto.url) ? {
@@ -305,6 +317,7 @@ const updateVehicleMaster = async (req, res) => {
             const alreadyArchived = record.pucHistory.some(h => prevUrl && h.document?.url === prevUrl);
             if (!alreadyArchived) {
                 record.pucHistory.push({
+                    certificateNumber: record.pucNumber || '',
                     startDate: record.pucStartDate || null,
                     expiryDate: record.pucDate || null,
                     document: (record.pucPhoto && record.pucPhoto.url) ? {
@@ -338,7 +351,7 @@ const updateVehicleMaster = async (req, res) => {
             const newInsDoc = makeDoc(first(files.insurancePhoto), folderName);
             record.insurancePhoto = newInsDoc;
             record.insuranceHistory.push({
-                policyNumber: record.rcBookNumber || '',
+                policyNumber: insurancePolicyNumber || record.insurancePolicyNumber || record.rcBookNumber || '',
                 startDate: insuranceStartDate || record.insuranceStartDate || null,
                 expiryDate: insuranceDate || record.insuranceDate || null,
                 document: newInsDoc,
@@ -350,6 +363,7 @@ const updateVehicleMaster = async (req, res) => {
             const newPucDoc = makeDoc(first(files.pucPhoto), folderName);
             record.pucPhoto = newPucDoc;
             record.pucHistory.push({
+                certificateNumber: pucNumber || record.pucNumber || '',
                 startDate: pucStartDate || record.pucStartDate || null,
                 expiryDate: pucDate || record.pucDate || null,
                 document: newPucDoc,
@@ -460,12 +474,14 @@ const getVehicleByBarcode = async (req, res) => {
 const renewPuc = async (req, res) => {
     try {
         const _id = req.params.id;
-        const { startDate, expiryDate, remarks } = req.body;
+        const { startDate, expiryDate, pucNumber, certificateNumber, remarks } = req.body;
         const files = req.files || {};
         const record = await VehicleMaster.findById(_id);
         if (!record) return res.status(404).json({ success: false, message: 'Vehicle not found' });
 
         const folderName = (record.vehicleNumber || 'unknown').trim().replace(/[^a-z0-9]/gi, '_').toLowerCase();
+        const certNum = (pucNumber || certificateNumber || '').trim();
+        if (certNum) record.pucNumber = certNum;
 
         // Archive previous if exists
         if (!record.pucHistory) record.pucHistory = [];
@@ -474,6 +490,7 @@ const renewPuc = async (req, res) => {
             const alreadyArchived = record.pucHistory.some(h => prevUrl && h.document?.url === prevUrl);
             if (!alreadyArchived) {
                 record.pucHistory.push({
+                    certificateNumber: record.pucNumber || '',
                     startDate: record.pucStartDate || null,
                     expiryDate: record.pucDate || null,
                     document: (record.pucPhoto && record.pucPhoto.url) ? {
@@ -496,6 +513,7 @@ const renewPuc = async (req, res) => {
 
         // Add new record to history
         record.pucHistory.push({
+            certificateNumber: certNum || record.pucNumber || '',
             startDate: record.pucStartDate || null,
             expiryDate: record.pucDate || null,
             document: (record.pucPhoto && record.pucPhoto.url) ? {
@@ -526,6 +544,7 @@ const renewInsurance = async (req, res) => {
         if (!record) return res.status(404).json({ success: false, message: 'Vehicle not found' });
 
         const folderName = (record.vehicleNumber || 'unknown').trim().replace(/[^a-z0-9]/gi, '_').toLowerCase();
+        if (policyNumber) record.insurancePolicyNumber = policyNumber.trim();
 
         // Archive previous if exists
         if (!record.insuranceHistory) record.insuranceHistory = [];
@@ -534,7 +553,7 @@ const renewInsurance = async (req, res) => {
             const alreadyArchived = record.insuranceHistory.some(h => prevUrl && h.document?.url === prevUrl);
             if (!alreadyArchived) {
                 record.insuranceHistory.push({
-                    policyNumber: record.rcBookNumber || '',
+                    policyNumber: record.insurancePolicyNumber || record.rcBookNumber || '',
                     startDate: record.insuranceStartDate || null,
                     expiryDate: record.insuranceDate || null,
                     document: (record.insurancePhoto && record.insurancePhoto.url) ? {
@@ -557,7 +576,7 @@ const renewInsurance = async (req, res) => {
 
         // Add new record to history
         record.insuranceHistory.push({
-            policyNumber: policyNumber || record.rcBookNumber || '',
+            policyNumber: policyNumber || record.insurancePolicyNumber || record.rcBookNumber || '',
             startDate: record.insuranceStartDate || null,
             expiryDate: record.insuranceDate || null,
             document: (record.insurancePhoto && record.insurancePhoto.url) ? {

@@ -195,7 +195,27 @@ const getProducts = async (req, res) => {
 
 const getProductById = async (req, res) => {
     try {
-        const product = await Product.findById(req.params.id);
+        const identifier = req.params.id;
+        let product = null;
+
+        const mongoose = require('mongoose');
+        if (mongoose.Types.ObjectId.isValid(identifier)) {
+            product = await Product.findById(identifier);
+        }
+
+        if (!product) {
+            product = await Product.findOne({ slug: identifier.toLowerCase().trim() });
+        }
+
+        if (!product) {
+            const escaped = identifier.replace(/[-]/g, ' ');
+            product = await Product.findOne({
+                $or: [
+                    { name: { $regex: escaped, $options: 'i' } },
+                    { alternativeNames: { $regex: escaped, $options: 'i' } }
+                ]
+            });
+        }
         if (!product) {
             return res.status(404).json({ msg: 'Product not found' });
         }
@@ -255,6 +275,11 @@ const getProductById = async (req, res) => {
         }
         res.status(500).json({ success: false, message: err.message || 'Server Error' });
     }
+};
+
+const getProductBySlug = async (req, res) => {
+    req.params.id = req.params.slug;
+    return getProductById(req, res);
 };
 
 const createProduct = async (req, res) => {
@@ -377,7 +402,11 @@ const createProduct = async (req, res) => {
             }
         }
 
+        const { generateUniqueSlug } = require('../utils/slugify');
+        const productSlug = await generateUniqueSlug(req.body.slug || name, Product);
+
         const newProduct = new Product({
+            slug: productSlug,
             name,
             description,
             category,
@@ -444,6 +473,13 @@ const updateProduct = async (req, res) => {
         const calibrationSellingPriceEnd = cleanNumber(req.body.calibrationSellingPriceEnd);
         const calibrationDealerPrice = cleanNumber(req.body.calibrationDealerPrice);
 
+        if (req.body.slug) {
+            const { generateUniqueSlug } = require('../utils/slugify');
+            product.slug = await generateUniqueSlug(req.body.slug, Product, product._id);
+        } else if (name && !product.slug) {
+            const { generateUniqueSlug } = require('../utils/slugify');
+            product.slug = await generateUniqueSlug(name, Product, product._id);
+        }
         if (name) product.name = name;
         if (description) product.description = description;
         if (category) product.category = category;
@@ -706,10 +742,10 @@ module.exports = {
     getProductCount,
     getProducts,
     getProductById,
+    getProductBySlug,
     createProduct,
     updateProduct,
     deleteProduct,
     getSubcategories,
     saveSubcategories
 };
-

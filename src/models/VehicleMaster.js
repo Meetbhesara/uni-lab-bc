@@ -38,13 +38,29 @@ const VehicleMasterSchema = new mongoose.Schema({
         type: String,
         trim: true
     },
+    vehicleNickName: {
+        type: String,
+        trim: true
+    },
     rcBookNumber: {
+        type: String,
+        trim: true,
+        uppercase: true
+    },
+    rcBookStartDate:  { type: Date },
+    rcBookExpiryDate: { type: Date },
+    insurancePolicyNumber: {
         type: String,
         trim: true,
         uppercase: true
     },
     insuranceStartDate: { type: Date },
     insuranceDate:      { type: Date },
+    pucNumber: {
+        type: String,
+        trim: true,
+        uppercase: true
+    },
     pucStartDate:        { type: Date },
     pucDate:            { type: Date },
     serviceDate:        { type: Date },
@@ -65,6 +81,7 @@ const VehicleMasterSchema = new mongoose.Schema({
     },
     // -- PUC & Insurance Renewal History (Date-Wise) ------------------------
     pucHistory: [{
+        certificateNumber: { type: String, trim: true },
         startDate:  { type: Date },
         expiryDate: { type: Date },
         document:   { type: mongoose.Schema.Types.Mixed, default: null },

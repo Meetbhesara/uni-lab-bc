@@ -1,0 +1,243 @@
+/**
+ * seoRenderer.js
+ * Express Server-Side Pre-Rendering for Search Engine Bots (Googlebot, Bingbot, etc.)
+ * Serves fully populated HTML with meta tags, OpenGraph tags, and JSON-LD structured data.
+ */
+
+const Product = require('../models/Product');
+const mongoose = require('mongoose');
+
+const escapeHtml = (unsafe) => {
+    if (!unsafe) return '';
+    return String(unsafe)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+};
+
+/**
+ * Renders full SEO HTML for a specific product
+ */
+async function renderProductPage(identifier, res) {
+    try {
+        let product = null;
+
+        if (mongoose.Types.ObjectId.isValid(identifier)) {
+            product = await Product.findById(identifier).lean();
+        }
+
+        if (!product) {
+            product = await Product.findOne({ slug: identifier.toLowerCase().trim() }).lean();
+        }
+
+        if (!product) {
+            const escaped = identifier.replace(/[-]/g, ' ');
+            product = await Product.findOne({
+                $or: [
+                    { name: { $regex: escaped, $options: 'i' } },
+                    { alternativeNames: { $regex: escaped, $options: 'i' } }
+                ]
+            }).lean();
+        }
+
+        if (!product) {
+            return res.status(404).send(`<!DOCTYPE html><html><head><title>Product Not Found | uecivil.com</title></head><body><h1>Product Not Found</h1><p><a href="/products">Browse all products</a></p></body></html>`);
+        }
+
+        const altNames = Array.isArray(product.alternativeNames) ? product.alternativeNames.filter(Boolean) : [];
+        const altNamesStr = altNames.length > 0 ? ` (${altNames.slice(0, 2).join(', ')})` : '';
+        const altAlsoKnown = altNames.length > 0 ? ` [Also known as: ${altNames.join(', ')}]` : '';
+
+        const title = `${product.name}${altNamesStr} | Unique Lab Instruments Ahmedabad — uecivil.com`;
+        const description = `${product.name}${altAlsoKnown} - ${product.description || 'Civil engineering testing instrument by Unique Lab Instruments Ahmedabad'}. Certified standard quality with PAN India delivery, warranty & calibration.`;
+        const canonical = `https://uecivil.com/products/${product.slug || product._id}`;
+        const image = product.localImages?.[0]
+            ? `https://uecivil.com${product.localImages[0]}`
+            : (product.images?.[0] || 'https://uecivil.com/pwa-512x512.png');
+
+        const keywords = [
+            product.name,
+            ...altNames,
+            product.category,
+            'Unique Lab Instruments',
+            'uecivil',
+            'civil lab testing equipment ahmedabad',
+            'buy lab testing equipment gujarat'
+        ].filter(Boolean).join(', ');
+
+        // Parse specifications
+        let detailsObj = product.details;
+        if (typeof detailsObj === 'string') {
+            try { detailsObj = JSON.parse(detailsObj); } catch (e) { detailsObj = {}; }
+        }
+        detailsObj = detailsObj || {};
+
+        const specsHtml = Object.entries(detailsObj)
+            .map(([k, v]) => `<tr><th style="text-align:left;padding:8px;border:1px solid #e2e8f0;background:#f8fafc;">${escapeHtml(k)}</th><td style="padding:8px;border:1px solid #e2e8f0;">${escapeHtml(v)}</td></tr>`)
+            .join('\n');
+
+        // Schema.org JSON-LD for Google Rich Results
+        const schema = {
+            "@context": "https://schema.org",
+            "@graph": [
+                {
+                    "@type": "Product",
+                    "@id": `${canonical}#product`,
+                    "name": product.name,
+                    ...(altNames.length > 0 ? { "alternateName": altNames } : {}),
+                    "description": description,
+                    "image": [image],
+                    "category": product.category,
+                    "brand": {
+                        "@type": "Brand",
+                        "name": "Unique Lab Instruments"
+                    },
+                    "manufacturer": {
+                        "@type": "Organization",
+                        "name": "Unique Engineering",
+                        "url": "https://uecivil.com"
+                    },
+                    "offers": {
+                        "@type": "Offer",
+                        "url": canonical,
+                        "priceCurrency": "INR",
+                        "price": product.sellingPriceStart || 0,
+                        "availability": "https://schema.org/InStock",
+                        "itemCondition": "https://schema.org/NewCondition",
+                        "seller": {
+                            "@type": "Organization",
+                            "name": "Unique Engineering",
+                            "telephone": "+919099160391"
+                        }
+                    }
+                },
+                {
+                    "@type": "BreadcrumbList",
+                    "itemListElement": [
+                        { "@type": "ListItem", "position": 1, "name": "Home", "item": "https://uecivil.com/" },
+                        { "@type": "ListItem", "position": 2, "name": "Products", "item": "https://uecivil.com/products" },
+                        { "@type": "ListItem", "position": 3, "name": product.category, "item": `https://uecivil.com/products?category=${encodeURIComponent(product.category)}` },
+                        { "@type": "ListItem", "position": 4, "name": product.name, "item": canonical }
+                    ]
+                }
+            ]
+        };
+
+        const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(title)}</title>
+  <meta name="description" content="${escapeHtml(description)}" />
+  <meta name="keywords" content="${escapeHtml(keywords)}" />
+  <link rel="canonical" href="${canonical}" />
+  <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
+
+  <!-- Open Graph / WhatsApp Preview -->
+  <meta property="og:type" content="product" />
+  <meta property="og:title" content="${escapeHtml(title)}" />
+  <meta property="og:description" content="${escapeHtml(description)}" />
+  <meta property="og:image" content="${image}" />
+  <meta property="og:url" content="${canonical}" />
+  <meta property="og:site_name" content="uecivil.com — Unique Engineering" />
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeHtml(title)}" />
+  <meta name="twitter:description" content="${escapeHtml(description)}" />
+  <meta name="twitter:image" content="${image}" />
+
+  <!-- Schema.org JSON-LD for Google AI & Rich Snippets -->
+  <script type="application/ld+json">
+${JSON.stringify(schema, null, 2)}
+  </script>
+</head>
+<body style="font-family:system-ui,-apple-system,sans-serif;line-height:1.6;color:#1e293b;max-width:960px;margin:0 auto;padding:24px;">
+  <header style="margin-bottom:24px;border-bottom:1px solid #e2e8f0;padding-bottom:16px;">
+    <p style="font-size:14px;color:#64748b;">
+      <a href="https://uecivil.com/">Home</a> &gt; 
+      <a href="https://uecivil.com/products">Products</a> &gt; 
+      <a href="https://uecivil.com/products?category=${encodeURIComponent(product.category)}">${escapeHtml(product.category)}</a>
+    </p>
+    <h1 style="font-size:32px;color:#0f172a;margin:8px 0;">${escapeHtml(product.name)}</h1>
+    ${altNames.length > 0 ? `<p style="font-size:16px;color:#ea580c;font-weight:600;">Also known as: ${escapeHtml(altNames.join(', '))}</p>` : ''}
+    <p style="display:inline-block;background:#fef3c7;color:#b45309;padding:4px 12px;border-radius:999px;font-size:12px;font-weight:700;">
+      Category: ${escapeHtml(product.category)}
+    </p>
+  </header>
+
+  <main>
+    <div style="display:flex;gap:24px;flex-wrap:wrap;margin-bottom:32px;">
+      <div style="flex:1;min-width:280px;">
+        <img src="${image}" alt="${escapeHtml(product.name)}" style="width:100%;max-height:400px;object-fit:contain;background:#f8fafc;border-radius:12px;border:1px solid #e2e8f0;" />
+      </div>
+      <div style="flex:1.2;min-width:280px;">
+        <h2 style="font-size:20px;color:#0f172a;">Description</h2>
+        <p style="color:#475569;font-size:15px;">${escapeHtml(product.description || 'Civil engineering laboratory testing instrument engineered for precision, durability, and compliance with national/international testing standards.')}</p>
+        
+        <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:16px;margin:16px 0;">
+          <p style="margin:0;color:#166534;font-weight:700;font-size:14px;">✓ Certified Standards Compliance</p>
+          <p style="margin:4px 0 0;color:#15803d;font-size:13px;">PAN India Delivery · Calibration Certificates Available · Direct Manufacturer Inquiries</p>
+          <p style="margin:8px 0 0;font-size:14px;"><strong>Contact:</strong> +91 90991 60391 | <a href="mailto:atulkanak@uniquelabservices.com">atulkanak@uniquelabservices.com</a></p>
+        </div>
+      </div>
+    </div>
+
+    ${specsHtml ? `
+    <section style="margin-top:32px;">
+      <h2 style="font-size:20px;color:#0f172a;margin-bottom:12px;">Technical Specifications</h2>
+      <table style="width:100%;border-collapse:collapse;font-size:14px;">
+        <tbody>${specsHtml}</tbody>
+      </table>
+    </section>
+    ` : ''}
+  </main>
+
+  <footer style="margin-top:48px;padding-top:24px;border-top:1px solid #e2e8f0;font-size:13px;color:#64748b;text-align:center;">
+    <p>Unique Engineering & Unique Survey — 123, Shyamal Cross Road, Satellite, Ahmedabad, Gujarat 380015</p>
+    <p><a href="https://uecivil.com/products">Browse Catalog</a> | <a href="https://uecivil.com/services">Survey Services</a> | <a href="https://uecivil.com/contact">Contact Us</a></p>
+  </footer>
+
+  <div id="root"></div>
+</body>
+</html>`;
+
+        res.set('Content-Type', 'text/html; charset=utf-8');
+        res.set('Cache-Control', 'public, max-age=3600');
+        return res.send(html);
+    } catch (err) {
+        console.error('Error in renderProductPage:', err);
+        return res.status(500).send('Error rendering product');
+    }
+}
+
+/**
+ * Main middleware / controller for SSR bot requests
+ */
+const handleBotSsr = async (req, res, next) => {
+    // Only handle GET and HEAD requests
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+        return next();
+    }
+
+    const path = req.path;
+
+    // 1. Single Product route: /products/:id or /product/:id
+    const productMatch = path.match(/^\/(?:products|product)\/([^/?#]+)/i);
+    if (productMatch && productMatch[1]) {
+        const identifier = decodeURIComponent(productMatch[1]);
+        return renderProductPage(identifier, res);
+    }
+
+    // 2. Fallback to next middleware for non-product routes or standard API
+    next();
+};
+
+module.exports = {
+    handleBotSsr,
+    renderProductPage
+};
+
