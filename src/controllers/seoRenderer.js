@@ -181,7 +181,7 @@ ${JSON.stringify(schema, null, 2)}
         <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:16px;margin:16px 0;">
           <p style="margin:0;color:#166534;font-weight:700;font-size:14px;">✓ Certified Standards Compliance</p>
           <p style="margin:4px 0 0;color:#15803d;font-size:13px;">PAN India Delivery · Calibration Certificates Available · Direct Manufacturer Inquiries</p>
-          <p style="margin:8px 0 0;font-size:14px;"><strong>Contact:</strong> +91 90991 60391 | <a href="mailto:atulkanak@uniquelabservices.com">atulkanak@uniquelabservices.com</a></p>
+          <p style="margin:8px 0 0;font-size:14px;"><strong>Contact:</strong> +91 90991 60391 | <a href="mailto:info@uecivil.com">info@uecivil.com</a></p>
         </div>
       </div>
     </div>
@@ -197,7 +197,7 @@ ${JSON.stringify(schema, null, 2)}
   </main>
 
   <footer style="margin-top:48px;padding-top:24px;border-top:1px solid #e2e8f0;font-size:13px;color:#64748b;text-align:center;">
-    <p>Unique Engineering & Unique Survey — 123, Shyamal Cross Road, Satellite, Ahmedabad, Gujarat 380015</p>
+    <p>Unique Engineering & Unique Survey — A-206, INFINITY TOWER, NR. RAMADA HOTEL, PRAHLADNAGAR, AHMEDABAD 380015 State Name : Gujarat, Code : 24</p>
     <p><a href="https://uecivil.com/products">Browse Catalog</a> | <a href="https://uecivil.com/services">Survey Services</a> | <a href="https://uecivil.com/contact">Contact Us</a></p>
   </footer>
 
