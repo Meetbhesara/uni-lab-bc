@@ -50,8 +50,8 @@ async function renderProductPage(identifier, res) {
         const altNamesStr = altNames.length > 0 ? ` (${altNames.slice(0, 2).join(', ')})` : '';
         const altAlsoKnown = altNames.length > 0 ? ` [Also known as: ${altNames.join(', ')}]` : '';
 
-        const title = `${product.name}${altNamesStr} | Unique Lab Instruments Ahmedabad — uecivil.com`;
-        const description = `${product.name}${altAlsoKnown} - ${product.description || 'Civil engineering testing instrument by Unique Lab Instruments Ahmedabad'}. Certified standard quality with PAN India delivery, warranty & calibration.`;
+        const title = `${product.name}${altNamesStr} - Price, Manufacturer & Supplier Ahmedabad | Unique Engineering — uecivil.com`;
+        const description = `Buy ${product.name}${altAlsoKnown} at best price from Unique Engineering, Ahmedabad. Certified ISI/ASTM standards, warranty, calibration & PAN India delivery. Call +91 90991 60391 | uecivil.com`;
         const canonical = `https://uecivil.com/products/${product.slug || product._id}`;
         const image = product.localImages?.[0]
             ? `https://uecivil.com${product.localImages[0]}`
@@ -59,8 +59,14 @@ async function renderProductPage(identifier, res) {
 
         const keywords = [
             product.name,
+            `${product.name} price`,
+            `${product.name} manufacturer`,
+            `${product.name} supplier ahmedabad`,
+            `${product.name} gujarat`,
+            `${product.name} india`,
             ...altNames,
             product.category,
+            'Unique Engineering',
             'Unique Lab Instruments',
             'uecivil',
             'civil lab testing equipment ahmedabad',
@@ -92,7 +98,8 @@ async function renderProductPage(identifier, res) {
                     "category": product.category,
                     "brand": {
                         "@type": "Brand",
-                        "name": "Unique Lab Instruments"
+                        "name": "Unique Engineering",
+                        "alternateName": "Unique Lab Instruments"
                     },
                     "manufacturer": {
                         "@type": "Organization",
@@ -225,14 +232,24 @@ const handleBotSsr = async (req, res, next) => {
 
     const path = req.path;
 
-    // 1. Single Product route: /products/:id or /product/:id
-    const productMatch = path.match(/^\/(?:products|product)\/([^/?#]+)/i);
-    if (productMatch && productMatch[1]) {
-        const identifier = decodeURIComponent(productMatch[1]);
+    // 1. Two-segment product route: /products/:categorySlug/:productSlug or /product/:categorySlug/:productSlug
+    const productCategoryMatch = path.match(/^\/(?:products|product)\/([^/?#]+)\/([^/?#]+)/i);
+    if (productCategoryMatch && productCategoryMatch[2]) {
+        const identifier = decodeURIComponent(productCategoryMatch[2]);
         return renderProductPage(identifier, res);
     }
 
-    // 2. Fallback to next middleware for non-product routes or standard API
+    // 2. Single-segment product route: /products/:id or /product/:id
+    const productMatch = path.match(/^\/(?:products|product)\/([^/?#]+)/i);
+    if (productMatch && productMatch[1]) {
+        const knownCategories = ['cement-concrete', 'soil-testing', 'bitumen-testing', 'survey-instruments', 'construction-machinery', 'safety-products'];
+        const identifier = decodeURIComponent(productMatch[1]);
+        if (!knownCategories.includes(identifier.toLowerCase())) {
+            return renderProductPage(identifier, res);
+        }
+    }
+
+    // 3. Fallback to next middleware for non-product routes or standard API
     next();
 };
 
