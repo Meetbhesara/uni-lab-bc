@@ -11,9 +11,26 @@ const getCompanies = async (req, res) => {
     }
 };
 
+const getCompanyTypes = async (req, res) => {
+    try {
+        const types = await CompanyMaster.distinct('companyType');
+        const defaultTypes = ['Unique Lab Instruments', 'Unique Survey'];
+        const allTypes = Array.from(new Set([...defaultTypes, ...types.filter(Boolean)]));
+        res.status(200).json({ success: true, data: allTypes });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
 const storeCompany = async (req, res) => {
     try {
         const data = req.body;
+        
+        if (data.companyType && !data.division) {
+            data.division = data.companyType;
+        } else if (data.division && !data.companyType) {
+            data.companyType = data.division;
+        }
         
         if (typeof data.bankDetails === 'string') {
             try {
@@ -21,7 +38,7 @@ const storeCompany = async (req, res) => {
             } catch (e) {}
         }
         
-        const docFields = ['logo', 'udyamDoc', 'panCardDoc', 'gstDoc', 'cancelledChequeDoc', 'companyStamp'];
+        const docFields = ['logo', 'udyamDoc', 'panCardDoc', 'gstDoc', 'cancelledChequeDoc', 'paymentQrDoc', 'companyStamp', 'visitingCard'];
         let catalogsList = [];
         if (data.existingCatalogs) {
             try {
@@ -118,6 +135,12 @@ const updateCompany = async (req, res) => {
         const { id } = req.params;
         const data = req.body;
         
+        if (data.companyType && !data.division) {
+            data.division = data.companyType;
+        } else if (data.division && !data.companyType) {
+            data.companyType = data.division;
+        }
+        
         if (typeof data.bankDetails === 'string') {
             try {
                 data.bankDetails = JSON.parse(data.bankDetails);
@@ -127,7 +150,7 @@ const updateCompany = async (req, res) => {
         const existingCompany = await CompanyMaster.findById(id);
         if (!existingCompany) return res.status(404).json({ success: false, message: 'Company not found' });
 
-        const docFields = ['logo', 'udyamDoc', 'panCardDoc', 'gstDoc', 'cancelledChequeDoc', 'companyStamp'];
+        const docFields = ['logo', 'udyamDoc', 'panCardDoc', 'gstDoc', 'cancelledChequeDoc', 'paymentQrDoc', 'companyStamp', 'visitingCard'];
         
         // Handle document removal flags
         docFields.forEach(field => {
@@ -283,4 +306,4 @@ const deleteCompany = async (req, res) => {
     }
 };
 
-module.exports = { getCompanies, storeCompany, updateCompany, deleteCompany };
+module.exports = { getCompanies, getCompanyTypes, storeCompany, updateCompany, deleteCompany };

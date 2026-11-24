@@ -3,7 +3,7 @@ const router = express.Router();
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const { getCompanies, storeCompany, updateCompany, deleteCompany } = require('../controllers/CompanyMasterController');
+const { getCompanies, getCompanyTypes, storeCompany, updateCompany, deleteCompany } = require('../controllers/CompanyMasterController');
 
 const storage = multer.diskStorage({
     destination: (req, file, cb) => {
@@ -53,13 +53,17 @@ const companyUploadFields = upload.fields([
     { name: 'panCardDoc', maxCount: 1 },
     { name: 'gstDoc', maxCount: 1 },
     { name: 'cancelledChequeDoc', maxCount: 1 },
+    { name: 'paymentQrDoc', maxCount: 1 },
+    { name: 'paymentQr', maxCount: 1 },
     { name: 'companyStamp', maxCount: 1 },
+    { name: 'visitingCard', maxCount: 1 },
     { name: 'otherDoc', maxCount: 1 },
     { name: 'otherDocs', maxCount: 50 },
     { name: 'catalogs', maxCount: 50 },
     { name: 'catalogFiles', maxCount: 50 } // allow multiple other documents
 ]);
 
+router.get('/types', getCompanyTypes);
 router.post('/', companyUploadFields, storeCompany);
 router.put('/:id', companyUploadFields, updateCompany);
 router.get('/', getCompanies);

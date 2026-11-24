@@ -11,6 +11,8 @@ const PARENT_PERMISSIONS = {
     'incomingEnquiries': 'enquiries',
     'outboundQuotations': 'enquiries',
     'processedHistory': 'enquiries',
+    'whatsappLogs': 'enquiries',
+    'docWhatsapp': 'enquiries',
 
     // Vehicle Master
     'vehicleMaster_form': 'vehicleMaster',
@@ -96,6 +98,9 @@ const checkPermission = (moduleName, action = 'read') => {
                     }
                 }
                 const perm = userPerms[modName];
+                if (perm === undefined && parentKey) {
+                    return userPerms[parentKey]?.[action] === true;
+                }
                 if (!perm) return false;
                 return perm[action] === true;
             };

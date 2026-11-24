@@ -29,6 +29,14 @@ const EnquirySchema = new mongoose.Schema({
     whatsappStatus: { type: String, enum: ['sent', 'failed', 'partial'], default: 'sent' },
     whatsappSentAt: { type: Date },
     whatsappError: { type: String },
+    senderCompanyName: { type: String },
+    sentBy: { type: String },
+    sentById: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    sentDocs: [{
+        name: { type: String },
+        fileUrl: { type: String }
+    }],
+    notes: { type: String },
     createdAt: { type: Date, default: Date.now }
 });
 

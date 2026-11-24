@@ -14,6 +14,41 @@ const EmployeeMasterSchema = new mongoose.Schema({
         type: Number,
         default: 0
     },
+    previousSalary: {
+        type: Number,
+        default: 0
+    },
+    salaryDate: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    salaryStartDate: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    salaryEndDate: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    salaryIncrementDate: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    salaryHistory: [
+        {
+            date: { type: String, required: true },
+            previousSalary: { type: Number, default: 0 },
+            newSalary: { type: Number, default: 0 },
+            incrementAmount: { type: Number, default: 0 },
+            percentage: { type: Number, default: 0 },
+            remarks: { type: String, default: '' },
+            createdAt: { type: Date, default: Date.now }
+        }
+    ],
     totalAmount: {
         type: Number,
         default: 0
@@ -21,6 +56,11 @@ const EmployeeMasterSchema = new mongoose.Schema({
     designation: {
         type: String,
         trim: true
+    },
+    joiningDate: {
+        type: String,
+        trim: true,
+        default: ''
     },
     email: {
         type: String,
@@ -64,6 +104,113 @@ const EmployeeMasterSchema = new mongoose.Schema({
         enum: ['Active', 'Deactive'],
         default: 'Active'
     },
+    company: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    branch: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    dob: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    bloodGroup: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    gender: {
+        type: String,
+        enum: ['Male', 'Female', 'Other', ''],
+        default: ''
+    },
+    maritalStatus: {
+        type: String,
+        enum: ['Single', 'Married', 'Divorced', 'Widowed', ''],
+        default: 'Single'
+    },
+    marriageDate: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    reportedTo: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    companyItems: {
+        insuranceNumber: { type: String, trim: true, default: '' },
+        insuranceProvider: { type: String, trim: true, default: '' },
+        insuranceExpiry: { type: String, trim: true, default: '' },
+        mediclaimNumber: { type: String, trim: true, default: '' },
+        mediclaimProvider: { type: String, trim: true, default: '' },
+        mediclaimExpiry: { type: String, trim: true, default: '' },
+        issuedItems: { type: String, trim: true, default: '' },
+        remarks: { type: String, trim: true, default: '' }
+    },
+    resume: {
+        name: String,
+        url: String,
+        path: String
+    },
+    resumes: [
+        {
+            name: String,
+            url: String,
+            path: String
+        }
+    ],
+    joiningLetter: {
+        name: String,
+        url: String,
+        path: String
+    },
+    joiningLetters: [
+        {
+            name: String,
+            url: String,
+            path: String,
+            title: String
+        }
+    ],
+    salarySlips: [
+        {
+            name: String,
+            url: String,
+            path: String,
+            title: String
+        }
+    ],
+    insuranceDocs: [
+        {
+            name: String,
+            url: String,
+            path: String,
+            title: String
+        }
+    ],
+    mediclaimDocs: [
+        {
+            name: String,
+            url: String,
+            path: String,
+            title: String
+        }
+    ],
+    companyItemDocs: [
+        {
+            name: String,
+            url: String,
+            path: String,
+            title: String
+        }
+    ],
     showInPaymentReport: {
         type: Boolean,
         default: true
@@ -88,21 +235,25 @@ const EmployeeMasterSchema = new mongoose.Schema({
         url: String,
         path: String
     },
+    aadharNumber: { type: String, trim: true, default: '' },
     aadharCard: {
         name: String,
         url: String,
         path: String
     },
+    panNumber: { type: String, trim: true, default: '' },
     panCard: {
         name: String,
         url: String,
         path: String
     },
+    voterIdNumber: { type: String, trim: true, default: '' },
     voterId: {
         name: String,
         url: String,
         path: String
     },
+    drivingLicenseNumber: { type: String, trim: true, default: '' },
     drivingLicense: {
         name: String,
         url: String,

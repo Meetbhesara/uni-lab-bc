@@ -21,6 +21,8 @@ const sendEmployeeDetailsNotification = async (employee, isNew = true, adminId =
             `Hello *${employee.name}*,\n\n` +
             `Your employee profile ${isNew ? 'has been successfully registered' : 'details have been updated'} in our system. Please verify your details below:\n\n` +
             `*👤 Employee ID:* ${employee.empId}\n` +
+            (employee.company ? `*🏢 Company:* ${employee.company}\n` : '') +
+            (employee.branch ? `*📍 Branch:* ${employee.branch}\n` : '') +
             `*📛 Designation:* ${employee.designation || 'N/A'}\n` +
             `*📞 Mobile No:* ${employee.phone}\n` +
             `*📧 Email:* ${employee.email || 'N/A'}\n` +
@@ -79,11 +81,30 @@ const storeEmployeeMaster = async (req, res) => {
             emergencyContact,
             bankDetails,
             salary,
+            salaryDate,
+            salaryStartDate,
+            salaryEndDate,
+            salaryIncrementDate,
+            previousSalary,
             designation,
             paymentMode,
             paymentStatus,
             foodAllowance,
-            status
+            status,
+            company,
+            branch,
+            joiningDate,
+            dob,
+            bloodGroup,
+            gender,
+            maritalStatus,
+            marriageDate,
+            reportedTo,
+            companyItems,
+            aadharNumber,
+            panNumber,
+            voterIdNumber,
+            drivingLicenseNumber
         } = req.body;
         const files = req.files;
 
@@ -172,14 +193,39 @@ const storeEmployeeMaster = async (req, res) => {
         };
 
         const parsedBankDetails = parse(bankDetails) || {};
+        const parsedCompanyItems = parse(companyItems) || {};
 
         const record = new EmployeeMaster({
             empId: generatedEmpId,
             name,
             salary: Number(salary) || 0,
+            previousSalary: Number(previousSalary) || 0,
+            salaryDate: (salaryDate || '').trim(),
+            salaryStartDate: (salaryStartDate || '').trim(),
+            salaryEndDate: (salaryEndDate || '').trim(),
+            salaryIncrementDate: (salaryIncrementDate || '').trim(),
             designation,
             email,
             phone,
+            company: (company || '').trim(),
+            branch: (branch || '').trim(),
+            joiningDate: (joiningDate || '').trim(),
+            dob: dob || '',
+            bloodGroup: bloodGroup || '',
+            gender: gender || '',
+            maritalStatus: maritalStatus || 'Single',
+            marriageDate: marriageDate || '',
+            reportedTo: (reportedTo || '').trim(),
+            companyItems: {
+                insuranceNumber: parsedCompanyItems.insuranceNumber || '',
+                insuranceProvider: parsedCompanyItems.insuranceProvider || '',
+                insuranceExpiry: parsedCompanyItems.insuranceExpiry || '',
+                mediclaimNumber: parsedCompanyItems.mediclaimNumber || '',
+                mediclaimProvider: parsedCompanyItems.mediclaimProvider || '',
+                mediclaimExpiry: parsedCompanyItems.mediclaimExpiry || '',
+                issuedItems: parsedCompanyItems.issuedItems || '',
+                remarks: parsedCompanyItems.remarks || '',
+            },
             addressLine1: parse(addressLine1),
             addressLine2: parse(addressLine2),
             emergencyContact: parse(emergencyContact),
@@ -196,10 +242,22 @@ const storeEmployeeMaster = async (req, res) => {
             status: status || 'Active',
             statusHistory: [{ status: status || 'Active', timestamp: new Date() }],
             photo: fileToObj(files?.photo),
+            aadharNumber: (aadharNumber || '').trim(),
             aadharCard: fileToObj(files?.aadharCard),
+            panNumber: (panNumber || '').trim().toUpperCase(),
             panCard: fileToObj(files?.panCard),
+            voterIdNumber: (voterIdNumber || '').trim().toUpperCase(),
             voterId: fileToObj(files?.voterId),
-            drivingLicense: fileToObj(files?.drivingLicense)
+            drivingLicenseNumber: (drivingLicenseNumber || '').trim().toUpperCase(),
+            drivingLicense: fileToObj(files?.drivingLicense),
+            resume: fileToObj(files?.resume),
+            resumes: filesToArr(files?.resume),
+            joiningLetter: fileToObj(files?.joiningLetter),
+            joiningLetters: filesToArr(files?.joiningLetter),
+            salarySlips: filesToArr(files?.salarySlips),
+            insuranceDocs: filesToArr(files?.insuranceDocs),
+            mediclaimDocs: filesToArr(files?.mediclaimDocs),
+            companyItemDocs: filesToArr(files?.companyItemDocs)
         });
 
         await record.save();
@@ -232,7 +290,9 @@ const updateEmployeeMaster = async (req, res) => {
         const oldStatus = oldRecord.status;
 
         const {
-            name, email, phone, addressLine1, addressLine2, emergencyContact, bankDetails, salary, designation, paymentMode, paymentStatus, foodAllowance, status
+            name, email, phone, addressLine1, addressLine2, emergencyContact, bankDetails, salary, salaryDate, salaryStartDate, salaryEndDate, salaryIncrementDate, previousSalary, salaryHistory, designation, paymentMode, paymentStatus, foodAllowance, status,
+            company, branch, joiningDate, dob, bloodGroup, gender, maritalStatus, marriageDate, reportedTo, companyItems,
+            aadharNumber, panNumber, voterIdNumber, drivingLicenseNumber
         } = req.body;
         const files = req.files;
 
@@ -384,6 +444,93 @@ const updateEmployeeMaster = async (req, res) => {
 
         if (files?.drivingLicense) oldRecord.drivingLicense = fileToObj(files.drivingLicense);
         else if (oldRecord.drivingLicense) oldRecord.drivingLicense = updateUrlPath(oldRecord.drivingLicense);
+
+        const mergeDocArray = (existingKey, oldDocs, newFileList) => {
+            let remaining = [];
+            if (req.body[existingKey] !== undefined) {
+                remaining = parse(req.body[existingKey]) || [];
+                remaining = remaining.map(doc => updateUrlPath(doc)).filter(Boolean);
+            } else {
+                remaining = (oldDocs || []).map(doc => updateUrlPath(doc)).filter(Boolean);
+            }
+            const newlyAdded = filesToArr(newFileList) || [];
+            return [...remaining, ...newlyAdded];
+        };
+
+        if (files?.resume) {
+            oldRecord.resume = fileToObj(files.resume);
+            oldRecord.resumes = mergeDocArray('existingResumes', oldRecord.resumes, files.resume);
+        } else if (req.body.existingResume !== undefined) {
+            oldRecord.resume = parse(req.body.existingResume);
+        } else if (oldRecord.resume) {
+            oldRecord.resume = updateUrlPath(oldRecord.resume);
+        }
+
+        if (req.body.existingResumes !== undefined) {
+            oldRecord.resumes = mergeDocArray('existingResumes', oldRecord.resumes, files?.resume);
+        }
+
+        if (files?.joiningLetter) {
+            oldRecord.joiningLetter = fileToObj(files.joiningLetter);
+            oldRecord.joiningLetters = mergeDocArray('existingJoiningLetters', oldRecord.joiningLetters, files.joiningLetter);
+        } else if (req.body.existingJoiningLetter !== undefined) {
+            oldRecord.joiningLetter = parse(req.body.existingJoiningLetter);
+        } else if (oldRecord.joiningLetter) {
+            oldRecord.joiningLetter = updateUrlPath(oldRecord.joiningLetter);
+        }
+
+        if (req.body.existingJoiningLetters !== undefined) {
+            oldRecord.joiningLetters = mergeDocArray('existingJoiningLetters', oldRecord.joiningLetters, files?.joiningLetter);
+        }
+
+        if (req.body.existingSalarySlips !== undefined || files?.salarySlips) {
+            oldRecord.salarySlips = mergeDocArray('existingSalarySlips', oldRecord.salarySlips, files?.salarySlips);
+        }
+        if (req.body.existingInsuranceDocs !== undefined || files?.insuranceDocs) {
+            oldRecord.insuranceDocs = mergeDocArray('existingInsuranceDocs', oldRecord.insuranceDocs, files?.insuranceDocs);
+        }
+        if (req.body.existingMediclaimDocs !== undefined || files?.mediclaimDocs) {
+            oldRecord.mediclaimDocs = mergeDocArray('existingMediclaimDocs', oldRecord.mediclaimDocs, files?.mediclaimDocs);
+        }
+        if (req.body.existingCompanyItemDocs !== undefined || files?.companyItemDocs) {
+            oldRecord.companyItemDocs = mergeDocArray('existingCompanyItemDocs', oldRecord.companyItemDocs, files?.companyItemDocs);
+        }
+
+        if (company !== undefined) oldRecord.company = (company || '').trim();
+        if (branch !== undefined) oldRecord.branch = (branch || '').trim();
+        if (joiningDate !== undefined) oldRecord.joiningDate = (joiningDate || '').trim();
+        if (dob !== undefined) oldRecord.dob = dob;
+        if (bloodGroup !== undefined) oldRecord.bloodGroup = bloodGroup;
+        if (gender !== undefined) oldRecord.gender = gender;
+        if (maritalStatus !== undefined) oldRecord.maritalStatus = maritalStatus;
+        if (marriageDate !== undefined) oldRecord.marriageDate = marriageDate;
+        if (reportedTo !== undefined) oldRecord.reportedTo = (reportedTo || '').trim();
+        if (companyItems !== undefined) {
+            const pci = parse(companyItems) || {};
+            oldRecord.companyItems = {
+                insuranceNumber: pci.insuranceNumber !== undefined ? pci.insuranceNumber : (oldRecord.companyItems?.insuranceNumber || ''),
+                insuranceProvider: pci.insuranceProvider !== undefined ? pci.insuranceProvider : (oldRecord.companyItems?.insuranceProvider || ''),
+                insuranceExpiry: pci.insuranceExpiry !== undefined ? pci.insuranceExpiry : (oldRecord.companyItems?.insuranceExpiry || ''),
+                mediclaimNumber: pci.mediclaimNumber !== undefined ? pci.mediclaimNumber : (oldRecord.companyItems?.mediclaimNumber || ''),
+                mediclaimProvider: pci.mediclaimProvider !== undefined ? pci.mediclaimProvider : (oldRecord.companyItems?.mediclaimProvider || ''),
+                mediclaimExpiry: pci.mediclaimExpiry !== undefined ? pci.mediclaimExpiry : (oldRecord.companyItems?.mediclaimExpiry || ''),
+                issuedItems: pci.issuedItems !== undefined ? pci.issuedItems : (oldRecord.companyItems?.issuedItems || ''),
+                remarks: pci.remarks !== undefined ? pci.remarks : (oldRecord.companyItems?.remarks || '')
+            };
+        }
+
+        if (aadharNumber !== undefined) oldRecord.aadharNumber = (aadharNumber || '').trim();
+        if (panNumber !== undefined) oldRecord.panNumber = (panNumber || '').trim().toUpperCase();
+        if (voterIdNumber !== undefined) oldRecord.voterIdNumber = (voterIdNumber || '').trim().toUpperCase();
+        if (drivingLicenseNumber !== undefined) oldRecord.drivingLicenseNumber = (drivingLicenseNumber || '').trim().toUpperCase();
+        if (salaryDate !== undefined) oldRecord.salaryDate = (salaryDate || '').trim();
+        if (salaryStartDate !== undefined) oldRecord.salaryStartDate = (salaryStartDate || '').trim();
+        if (salaryEndDate !== undefined) oldRecord.salaryEndDate = (salaryEndDate || '').trim();
+        if (salaryIncrementDate !== undefined) oldRecord.salaryIncrementDate = (salaryIncrementDate || '').trim();
+        if (previousSalary !== undefined) oldRecord.previousSalary = Number(previousSalary) || 0;
+        if (req.body.salaryHistory !== undefined) {
+            oldRecord.salaryHistory = parse(salaryHistory) || oldRecord.salaryHistory;
+        }
 
         await oldRecord.save();
         const isProfileUpdate = (
@@ -1102,6 +1249,166 @@ const getBulkAttendanceSummaries = async (req, res) => {
     }
 };
 
+const addSalaryIncrement = async (req, res) => {
+    try {
+        const _id = req.params.id;
+        const { incrementDate, newSalary, incrementAmount, remarks } = req.body;
+        
+        const employee = await EmployeeMaster.findById(_id);
+        if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
+
+        const prevSalary = Number(employee.salary) || 0;
+        let finalNewSalary = 0;
+        let finalIncrementAmount = 0;
+
+        if (newSalary !== undefined && newSalary !== null && newSalary !== '') {
+            finalNewSalary = Number(newSalary);
+            finalIncrementAmount = finalNewSalary - prevSalary;
+        } else if (incrementAmount !== undefined && incrementAmount !== null && incrementAmount !== '') {
+            finalIncrementAmount = Number(incrementAmount);
+            finalNewSalary = prevSalary + finalIncrementAmount;
+        } else {
+            return res.status(400).json({ success: false, message: 'New salary or increment amount is required' });
+        }
+
+        const percentage = prevSalary > 0 ? parseFloat(((finalIncrementAmount / prevSalary) * 100).toFixed(1)) : 0;
+        const dateStr = incrementDate || new Date().toISOString().split('T')[0];
+
+        const historyEntry = {
+            date: dateStr,
+            previousSalary: prevSalary,
+            newSalary: finalNewSalary,
+            incrementAmount: finalIncrementAmount,
+            percentage: Number(percentage),
+            remarks: remarks || 'Salary Revision',
+            createdAt: new Date()
+        };
+
+        if (!Array.isArray(employee.salaryHistory)) {
+            employee.salaryHistory = [];
+        }
+        employee.salaryHistory.unshift(historyEntry);
+
+        employee.previousSalary = prevSalary;
+        employee.salary = finalNewSalary;
+        employee.salaryIncrementDate = dateStr;
+
+        await employee.save();
+        broadcast('employee-changed', { action: 'salary-incremented' });
+
+        res.json({
+            success: true,
+            message: `Salary incremented to ₹${finalNewSalary.toLocaleString()} (+₹${finalIncrementAmount.toLocaleString()})`,
+            data: employee
+        });
+    } catch (error) {
+        console.error('Error in addSalaryIncrement:', error);
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+const updateSalaryDate = async (req, res) => {
+    try {
+        const _id = req.params.id;
+        const { salaryDate, salaryStartDate, salaryEndDate } = req.body;
+        if (salaryDate === undefined && salaryStartDate === undefined && salaryEndDate === undefined) {
+            return res.status(400).json({ success: false, message: 'Salary date information is required' });
+        }
+
+        const employee = await EmployeeMaster.findById(_id);
+        if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
+
+        if (salaryDate !== undefined) employee.salaryDate = (salaryDate || '').trim();
+        if (salaryStartDate !== undefined) employee.salaryStartDate = (salaryStartDate || '').trim();
+        if (salaryEndDate !== undefined) employee.salaryEndDate = (salaryEndDate || '').trim();
+        await employee.save();
+
+        broadcast('employee-changed', { action: 'salary-date-updated' });
+        res.json({
+            success: true,
+            message: 'Salary dates updated successfully',
+            data: employee
+        });
+    } catch (error) {
+        console.error('Error in updateSalaryDate:', error);
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+const uploadSalarySlips = async (req, res) => {
+    try {
+        const _id = req.params.id;
+        const files = req.files;
+        const { title } = req.body;
+        if (!files || files.length === 0) {
+            return res.status(400).json({ success: false, message: 'No salary slip files uploaded' });
+        }
+
+        const employee = await EmployeeMaster.findById(_id);
+        if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
+
+        const folderName = (employee.empId || 'unknown').toLowerCase();
+        const newSlips = files.map((f, idx) => ({
+            name: f.originalname,
+            url: `/uploads/employee_master/${folderName}/${path.basename(f.path)}`,
+            path: f.path,
+            title: title ? (files.length > 1 ? `${title} (${idx + 1})` : title) : f.originalname
+        }));
+
+        if (!Array.isArray(employee.salarySlips)) employee.salarySlips = [];
+        employee.salarySlips.push(...newSlips);
+
+        await employee.save();
+        broadcast('employee-changed', { action: 'salary-slip-uploaded' });
+
+        res.json({
+            success: true,
+            message: `${newSlips.length} salary slip(s) uploaded successfully`,
+            data: employee
+        });
+    } catch (error) {
+        console.error('Error in uploadSalarySlips:', error);
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+const uploadJoiningLetter = async (req, res) => {
+    try {
+        const _id = req.params.id;
+        const file = req.file;
+        if (!file) {
+            return res.status(400).json({ success: false, message: 'No joining letter file uploaded' });
+        }
+
+        const employee = await EmployeeMaster.findById(_id);
+        if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
+
+        const folderName = (employee.empId || 'unknown').toLowerCase();
+        const letterObj = {
+            name: file.originalname,
+            url: `/uploads/employee_master/${folderName}/${path.basename(file.path)}`,
+            path: file.path,
+            title: req.body.title || 'Official Joining Letter'
+        };
+
+        employee.joiningLetter = letterObj;
+        if (!Array.isArray(employee.joiningLetters)) employee.joiningLetters = [];
+        employee.joiningLetters.unshift(letterObj);
+
+        await employee.save();
+        broadcast('employee-changed', { action: 'joining-letter-uploaded' });
+
+        res.json({
+            success: true,
+            message: 'Joining letter uploaded successfully',
+            data: employee
+        });
+    } catch (error) {
+        console.error('Error in uploadJoiningLetter:', error);
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
 module.exports = {
     storeEmployeeMaster,
     updateEmployeeMaster,
@@ -1110,6 +1417,10 @@ module.exports = {
     getNextEmpId,
     deleteEmployeeMaster,
     updateMonthlyPayment,
+    addSalaryIncrement,
+    updateSalaryDate,
+    uploadSalarySlips,
+    uploadJoiningLetter,
     getAttendanceSummary,
     getBulkAttendanceSummaries,
     getAttendanceDetail

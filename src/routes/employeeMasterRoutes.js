@@ -5,7 +5,22 @@ const path = require('path');
 const fs = require('fs');
 const auth = require('../middlewares/auth');
 const checkPermission = require('../middlewares/checkPermission');
-const { storeEmployeeMaster, updateEmployeeMaster, getEmployees, getNextEmpId, deleteEmployeeMaster, getEmployeeById, updateMonthlyPayment, getAttendanceSummary, getBulkAttendanceSummaries, getAttendanceDetail } = require('../controllers/employeeMasterController');
+const { 
+    storeEmployeeMaster, 
+    updateEmployeeMaster, 
+    getEmployees, 
+    getNextEmpId, 
+    deleteEmployeeMaster, 
+    getEmployeeById, 
+    updateMonthlyPayment, 
+    addSalaryIncrement,
+    updateSalaryDate,
+    uploadSalarySlips,
+    uploadJoiningLetter,
+    getAttendanceSummary, 
+    getBulkAttendanceSummaries, 
+    getAttendanceDetail 
+} = require('../controllers/employeeMasterController');
 
 // Dynamic Storage Configuration
 const storage = multer.diskStorage({
@@ -62,7 +77,13 @@ router.post('/', auth, checkPermission('employeeMaster_form', 'write'), upload.f
     { name: 'panCard', maxCount: 1 },
     { name: 'voterId', maxCount: 1 },
     { name: 'drivingLicense', maxCount: 1 },
-    { name: 'bankDocuments', maxCount: 10 }
+    { name: 'bankDocuments', maxCount: 10 },
+    { name: 'resume', maxCount: 5 },
+    { name: 'joiningLetter', maxCount: 5 },
+    { name: 'salarySlips', maxCount: 20 },
+    { name: 'insuranceDocs', maxCount: 10 },
+    { name: 'mediclaimDocs', maxCount: 10 },
+    { name: 'companyItemDocs', maxCount: 10 }
 ]), storeEmployeeMaster);
 
 router.put('/:id', auth, checkPermission('employeeMaster_form', 'write'), upload.fields([
@@ -71,7 +92,13 @@ router.put('/:id', auth, checkPermission('employeeMaster_form', 'write'), upload
     { name: 'panCard', maxCount: 1 },
     { name: 'voterId', maxCount: 1 },
     { name: 'drivingLicense', maxCount: 1 },
-    { name: 'bankDocuments', maxCount: 10 }
+    { name: 'bankDocuments', maxCount: 10 },
+    { name: 'resume', maxCount: 5 },
+    { name: 'joiningLetter', maxCount: 5 },
+    { name: 'salarySlips', maxCount: 20 },
+    { name: 'insuranceDocs', maxCount: 10 },
+    { name: 'mediclaimDocs', maxCount: 10 },
+    { name: 'companyItemDocs', maxCount: 10 }
 ]), updateEmployeeMaster);
 
 router.get('/', auth, checkPermission('employeeMaster_view', 'read'), getEmployees);
@@ -80,5 +107,9 @@ router.post('/attendance-summaries', auth, checkPermission('employeeMaster_payme
 router.get('/:id/attendance-summary', auth, checkPermission('employeeMaster_payment', 'read'), getAttendanceSummary);
 router.get('/:id/attendance-detail', auth, checkPermission('employeeMaster_payment', 'read'), getAttendanceDetail);
 router.put('/:id/monthly-payment', auth, checkPermission('employeeMaster_payment', 'write'), updateMonthlyPayment);
+router.put('/:id/salary-increment', auth, checkPermission('employeeMaster_payment', 'write'), addSalaryIncrement);
+router.put('/:id/salary-date', auth, checkPermission('employeeMaster_payment', 'write'), updateSalaryDate);
+router.post('/:id/salary-slips', auth, checkPermission('employeeMaster_payment', 'write'), upload.array('salarySlips', 10), uploadSalarySlips);
+router.post('/:id/joining-letter', auth, checkPermission('employeeMaster_form', 'write'), upload.single('joiningLetter'), uploadJoiningLetter);
 
 module.exports = router;

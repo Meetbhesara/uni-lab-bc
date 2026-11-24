@@ -21,6 +21,8 @@ const otherDocItemSchema = new mongoose.Schema({
 
 const companyMasterSchema = new mongoose.Schema({
     companyName: { type: String, required: true, trim: true },
+    companyType: { type: String, trim: true, default: 'Unique Lab Instruments' }, // e.g. Unique Lab Instruments, Unique Survey, etc.
+    division: { type: String, trim: true, default: 'Unique Lab Instruments' },
     address: { type: String, trim: true },
     state: { type: String, trim: true },
     pincode: { type: String, trim: true },
@@ -36,7 +38,9 @@ const companyMasterSchema = new mongoose.Schema({
     panCardDoc: { type: String }, // Path to uploaded PAN Card PDF/Photo
     gstDoc: { type: String }, // Path to uploaded GST Certificate PDF/Photo
     cancelledChequeDoc: { type: String }, // Path to uploaded Cancelled Cheque PDF/Photo
+    paymentQrDoc: { type: String }, // Path to uploaded Payment QR Code image/PDF
     companyStamp: { type: String },
+    visitingCard: { type: String }, // Path to uploaded Visiting Card image/PDF
     otherDoc: { type: String },
     otherDocTitle: { type: String, trim: true },
     otherDocs: { type: [otherDocItemSchema], default: [] },

@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const { sendWhatsapp, sendWhatsappMedia, getStatus, initialize, disconnect } = require('../utils/whatsappService');
 const auth = require('../middlewares/auth');
+const checkPermission = require('../middlewares/checkPermission');
 const { addToGoogleContacts, isValidRealEmail } = require('../utils/googleContacts');
 
 // WhatsApp Session Management Routes
@@ -646,7 +647,7 @@ router.post('/send-invoice', auth, async (req, res) => {
 });
 
 
-router.post('/send-catalog', auth, async (req, res) => {
+router.post('/send-catalog', auth, checkPermission('whatsappLogs', 'write'), async (req, res) => {
     try {
         const {
             phone,
@@ -868,6 +869,200 @@ router.post('/send-catalog', auth, async (req, res) => {
     } catch (e) {
         console.error('[WhatsApp] Exception in /send-catalog handler:', e);
         res.status(500).json({ success: false, error: e.message || 'Failed to send catalog on WhatsApp' });
+    }
+});
+
+// Dedicated Route: Send Company Documents via WhatsApp & Log to Enquiry only on Success
+router.post('/send-company-docs', auth, checkPermission('docWhatsapp', 'write'), async (req, res) => {
+    try {
+        const {
+            phone,
+            companyName,
+            contactPersonName,
+            email,
+            gstNumber,
+            address,
+            pdfUrls,
+            catalogTitles,
+            message,
+            senderCompanyName,
+            senderCompanyId
+        } = req.body;
+        const adminId = req.user?.id || req.user?._id || req.body?.adminId;
+
+        if (!phone) {
+            return res.status(400).json({ success: false, error: 'Phone number is required.' });
+        }
+
+        const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+        if (cleanPhone.length !== 10) {
+            return res.status(400).json({ success: false, error: 'Valid 10-digit phone number is required.' });
+        }
+
+        const filesToSend = Array.isArray(pdfUrls) ? pdfUrls.filter(Boolean) : [];
+        const titlesToSend = Array.isArray(catalogTitles) ? catalogTitles.filter(Boolean) : [];
+
+        if (filesToSend.length === 0) {
+            return res.status(400).json({ success: false, error: 'No documents selected to send.' });
+        }
+
+        // 1. Find or Create/Update User in MongoDB
+        let targetEmail = (email && isValidRealEmail(email)) ? email.trim().toLowerCase() : `${cleanPhone}@noemail.com`;
+        let user = await User.findOne({ phone: cleanPhone });
+        if (!user && isValidRealEmail(targetEmail)) {
+            user = await User.findOne({ email: targetEmail });
+        }
+
+        const clientName = (contactPersonName && contactPersonName.trim()) 
+            || (companyName && companyName.trim()) 
+            || 'Document Recipient';
+
+        if (!user) {
+            user = new User({
+                phone: cleanPhone,
+                email: targetEmail,
+                name: clientName,
+                companyName: (companyName || '').trim(),
+                contactPersonName: (contactPersonName || '').trim(),
+                gstNumber: (gstNumber || '').trim().toUpperCase(),
+                address: (address || '').trim()
+            });
+            await user.save();
+        } else {
+            let updated = false;
+            if (companyName && companyName.trim() && user.companyName !== companyName.trim()) { 
+                user.companyName = companyName.trim(); 
+                updated = true; 
+            }
+            if (contactPersonName && contactPersonName.trim() && user.contactPersonName !== contactPersonName.trim()) { 
+                user.contactPersonName = contactPersonName.trim(); 
+                user.name = contactPersonName.trim(); 
+                updated = true; 
+            }
+            if (gstNumber && gstNumber.trim() && user.gstNumber !== gstNumber.trim().toUpperCase()) { 
+                user.gstNumber = gstNumber.trim().toUpperCase(); 
+                updated = true; 
+            }
+            if (address && address.trim() && user.address !== address.trim()) { 
+                user.address = address.trim(); 
+                updated = true; 
+            }
+            if (isValidRealEmail(email) && user.email !== email.trim().toLowerCase()) {
+                user.email = email.trim().toLowerCase();
+                updated = true; 
+            }
+            if (updated) await user.save();
+        }
+
+        // 2. Dispatch WhatsApp Media Messages
+        const clientUsername = (req.body.username || contactPersonName || companyName || cleanPhone.slice(-8)).trim();
+        const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+        let sent = false;
+        let err = null;
+
+        try {
+            console.log(`[WhatsApp Company Docs] Dispatching ${filesToSend.length} doc(s) to ${cleanPhone}`);
+            for (let i = 0; i < filesToSend.length; i++) {
+                const fileUrl = filesToSend[i];
+                const title = titlesToSend[i] || path.basename(fileUrl);
+                if (i > 0) await delay(400);
+
+                const isPdf = fileUrl.toLowerCase().includes('.pdf');
+                const docEmoji = isPdf ? '📄' : '🖼️';
+                // Only send PDF or images with clean document title (and optional custom note on the first doc if provided)
+                const caption = (i === 0 && message && message.trim())
+                    ? `${message.trim()}\n\n${docEmoji} *${title}*`
+                    : `${docEmoji} *${title}*`;
+
+                await sendWhatsappMedia(cleanPhone, fileUrl, caption, adminId);
+            }
+            sent = true;
+        } catch (waErr) {
+            console.error('[WhatsApp Company Docs Error]:', waErr.message);
+            err = waErr.message;
+        }
+
+        // Parallel: Sync client to Google Contacts
+        addToGoogleContacts({
+            name: clientName,
+            phone: cleanPhone,
+            email: isValidRealEmail(email) ? email : undefined,
+            company: companyName || (user && user.companyName) || '',
+            address: address || (user && user.address) || '',
+            gstNumber: gstNumber || (user && user.gstNumber) || '',
+            username: clientUsername,
+            source: 'WhatsApp Company Docs'
+        }).catch(gcErr => {
+            console.warn('[Google Contacts Doc Share Error]:', gcErr.message);
+        });
+
+        // 3. CRITICAL: ONLY CREATE ENQUIRY RECORD IF WHATSAPP SENT SUCCESSFULLY!
+        // (If WhatsApp sending failed, zero entries will be created in Enquiry)
+        if (sent) {
+            let enquiry = null;
+            try {
+                // Determine who sent it
+                let senderAdminName = req.body.sentByName || '';
+                if (!senderAdminName && adminId) {
+                    try {
+                        const adminUser = await User.findById(adminId);
+                        if (adminUser) senderAdminName = adminUser.name || adminUser.contactPersonName || adminUser.email;
+                    } catch (_) {}
+                }
+                if (!senderAdminName && req.user) {
+                    senderAdminName = req.user.name || req.user.email;
+                }
+                if (!senderAdminName) senderAdminName = 'Admin';
+
+                enquiry = new Enquiry({
+                    Name: clientName,
+                    companyName: companyName || '',
+                    contactPersonName: contactPersonName || '',
+                    email: targetEmail,
+                    phone: cleanPhone,
+                    address: (address || '').trim(),
+                    gstNumber: (gstNumber || '').trim().toUpperCase(),
+                    message: message || '',
+                    products: [],
+                    type: 'doc_whatsapp', // Dedicated type for the 5th tab "Doc WhatsApp"!
+                    status: 'Sent',
+                    isSeen: true,
+                    whatsappStatus: 'sent',
+                    whatsappSentAt: new Date(),
+                    senderCompanyName: senderCompanyName || '',
+                    sentBy: senderAdminName,
+                    sentById: adminId || null,
+                    notes: `Company Docs Shared: ${titlesToSend.join(', ')}`,
+                    sentDocs: filesToSend.map((url, i) => ({
+                        name: titlesToSend[i] || 'Document',
+                        fileUrl: url
+                    }))
+                });
+                await enquiry.save();
+                console.log(`[WhatsApp Company Docs] ✅ Created Enquiry log for ${cleanPhone} (type: doc_whatsapp, sentBy: ${senderAdminName})`);
+            } catch (enqErr) {
+                console.error('[WhatsApp Company Docs] Failed to save Enquiry log:', enqErr.message);
+            }
+
+            return res.status(200).json({
+                success: true,
+                whatsappSent: true,
+                msg: `Company documents successfully sent via WhatsApp to +91 ${cleanPhone}!`,
+                enquiry
+            });
+        } else {
+            // WhatsApp send failed: DO NOT create any entry in Enquiry!
+            console.warn(`[WhatsApp Company Docs] ❌ WhatsApp send failed: ${err}. Zero entries added to Enquiry.`);
+            return res.status(500).json({
+                success: false,
+                whatsappSent: false,
+                error: err || 'Failed to dispatch WhatsApp message.'
+            });
+        }
+    } catch (e) {
+        console.error('[WhatsApp Company Docs Exception]:', e);
+        res.status(500).json({ success: false, error: e.message || 'Internal server error' });
     }
 });
 

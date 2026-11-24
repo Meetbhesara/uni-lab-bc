@@ -193,7 +193,11 @@ router.get('/', async (req, res) => {
             filter.$or = [
                 { Name:  { $regex: search, $options: 'i' } },
                 { phone: { $regex: search, $options: 'i' } },
-                { email: { $regex: search, $options: 'i' } }
+                { email: { $regex: search, $options: 'i' } },
+                { companyName: { $regex: search, $options: 'i' } },
+                { contactPersonName: { $regex: search, $options: 'i' } },
+                { senderCompanyName: { $regex: search, $options: 'i' } },
+                { notes: { $regex: search, $options: 'i' } }
             ];
         }
 
