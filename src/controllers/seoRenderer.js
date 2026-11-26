@@ -80,11 +80,50 @@ async function renderProductPage(identifier, res) {
         }
         detailsObj = detailsObj || {};
 
-        const specsHtml = Object.entries(detailsObj)
+        const specsEntries = Object.entries(detailsObj);
+        const specsHtml = specsEntries
             .map(([k, v]) => `<tr><th style="text-align:left;padding:8px;border:1px solid #e2e8f0;background:#f8fafc;">${escapeHtml(k)}</th><td style="padding:8px;border:1px solid #e2e8f0;">${escapeHtml(v)}</td></tr>`)
             .join('\n');
 
-        // Schema.org JSON-LD for Google Rich Results
+        const specsProperties = specsEntries.map(([k, v]) => ({
+            "@type": "PropertyValue",
+            "name": String(k).trim(),
+            "value": String(v).trim()
+        }));
+
+        const productFaqs = [
+            {
+                q: `What is ${product.name} used for in civil engineering?`,
+                a: product.description || `${product.name} is a precision ${product.category || 'civil engineering testing'} instrument supplied by Unique Engineering & Survey for quality control laboratories, construction sites, and infrastructure projects.`
+            },
+            {
+                q: `Does ${product.name} include warranty and calibration support?`,
+                a: `Yes. ${product.name} from Unique Engineering & Survey (uecivil.com) is supplied to applicable IS, BS, and ASTM standards with manufacturer warranty and calibration certificate support across Ahmedabad, Gujarat, and PAN India.`
+            },
+            {
+                q: `How can I get the best price and quotation for ${product.name}?`,
+                a: `Request an instant quotation online at ${canonical}, call or WhatsApp +91 90991 60391, or email info@uecivil.com for technical datasheets and dispatch timelines.`
+            }
+        ];
+
+        const offerObj = {
+            "@type": "Offer",
+            "url": canonical,
+            "priceCurrency": "INR",
+            "availability": "https://schema.org/InStock",
+            "itemCondition": "https://schema.org/NewCondition",
+            "seller": {
+                "@type": "Organization",
+                "name": "Unique Engineering & Survey",
+                "url": "https://uecivil.com",
+                "telephone": "+919099160391"
+            }
+        };
+        if (Number(product.sellingPriceStart) > 0) {
+            offerObj.price = Number(product.sellingPriceStart);
+        }
+
+        // Schema.org JSON-LD for Google Rich Results & AI Answer Engines
         const schema = {
             "@context": "https://schema.org",
             "@graph": [
@@ -92,33 +131,24 @@ async function renderProductPage(identifier, res) {
                     "@type": "Product",
                     "@id": `${canonical}#product`,
                     "name": product.name,
+                    "sku": String(product._id),
+                    "mpn": product.slug || String(product._id),
                     ...(altNames.length > 0 ? { "alternateName": altNames } : {}),
                     "description": description,
                     "image": [image],
                     "category": product.category,
                     "brand": {
                         "@type": "Brand",
-                        "name": "Unique Engineering",
+                        "name": "Unique Engineering & Survey",
                         "alternateName": "Unique Lab Instruments"
                     },
                     "manufacturer": {
                         "@type": "Organization",
-                        "name": "Unique Engineering",
+                        "name": "Unique Engineering & Survey",
                         "url": "https://uecivil.com"
                     },
-                    "offers": {
-                        "@type": "Offer",
-                        "url": canonical,
-                        "priceCurrency": "INR",
-                        "price": product.sellingPriceStart || 0,
-                        "availability": "https://schema.org/InStock",
-                        "itemCondition": "https://schema.org/NewCondition",
-                        "seller": {
-                            "@type": "Organization",
-                            "name": "Unique Engineering",
-                            "telephone": "+919099160391"
-                        }
-                    }
+                    "offers": offerObj,
+                    ...(specsProperties.length > 0 ? { "additionalProperty": specsProperties } : {})
                 },
                 {
                     "@type": "BreadcrumbList",
@@ -128,6 +158,17 @@ async function renderProductPage(identifier, res) {
                         { "@type": "ListItem", "position": 3, "name": product.category, "item": `https://uecivil.com/products?category=${encodeURIComponent(product.category)}` },
                         { "@type": "ListItem", "position": 4, "name": product.name, "item": canonical }
                     ]
+                },
+                {
+                    "@type": "FAQPage",
+                    "mainEntity": productFaqs.map(f => ({
+                        "@type": "Question",
+                        "name": f.q,
+                        "acceptedAnswer": {
+                            "@type": "Answer",
+                            "text": f.a
+                        }
+                    }))
                 }
             ]
         };
@@ -201,11 +242,16 @@ ${JSON.stringify(schema, null, 2)}
       </table>
     </section>
     ` : ''}
+
+    <section style="margin-top:32px;">
+      <h2 style="font-size:20px;color:#0f172a;margin-bottom:12px;">Frequently Asked Questions</h2>
+      ${productFaqs.map(f => `<article style="margin-bottom:16px;padding:14px;background:#f8fafc;border-radius:10px;border:1px solid #e2e8f0;"><h3 style="margin:0 0 6px;font-size:15px;color:#0f172a;">${escapeHtml(f.q)}</h3><p style="margin:0;font-size:14px;color:#475569;">${escapeHtml(f.a)}</p></article>`).join('\n      ')}
+    </section>
   </main>
 
   <footer style="margin-top:48px;padding-top:24px;border-top:1px solid #e2e8f0;font-size:13px;color:#64748b;text-align:center;">
-    <p>Unique Engineering & Unique Survey — A-206, INFINITY TOWER, NR. RAMADA HOTEL, PRAHLADNAGAR, AHMEDABAD 380015 State Name : Gujarat, Code : 24</p>
-    <p><a href="https://uecivil.com/products">Browse Catalog</a> | <a href="https://uecivil.com/services">Survey Services</a> | <a href="https://uecivil.com/contact">Contact Us</a></p>
+    <p>Unique Engineering &amp; Survey — A-206, INFINITY TOWER, NR. RAMADA HOTEL, PRAHLADNAGAR, AHMEDABAD 380015 State Name : Gujarat, Code : 24</p>
+    <p><a href="https://uecivil.com/products">Browse Catalog</a> | <a href="https://uecivil.com/services">Survey Services</a> | <a href="https://uecivil.com/guides">Engineering Guides &amp; FAQ</a> | <a href="https://uecivil.com/contact">Contact Us</a></p>
   </footer>
 
   <div id="root"></div>

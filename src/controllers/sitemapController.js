@@ -22,17 +22,22 @@ const escapeXml = (unsafe) => {
 const generateSitemapXml = async () => {
     const today = new Date().toISOString().split('T')[0];
 
-    // 1. Static Core Pages
+    // 1. Static Core Pages & AEO/GEO Guides
     const staticPages = [
         { loc: 'https://uecivil.com/', priority: '1.00', changefreq: 'daily', lastmod: today },
         { loc: 'https://uecivil.com/products', priority: '0.95', changefreq: 'daily', lastmod: today },
         { loc: 'https://uecivil.com/services', priority: '0.95', changefreq: 'daily', lastmod: today },
+        { loc: 'https://uecivil.com/guides', priority: '0.90', changefreq: 'weekly', lastmod: today },
+        { loc: 'https://uecivil.com/guides/contour-survey-cut-fill-guide', priority: '0.85', changefreq: 'monthly', lastmod: today },
+        { loc: 'https://uecivil.com/guides/point-marking-7-12-demarcation-gujarat', priority: '0.85', changefreq: 'monthly', lastmod: today },
+        { loc: 'https://uecivil.com/guides/compression-testing-machine-ctm-buyer-guide', priority: '0.85', changefreq: 'monthly', lastmod: today },
+        { loc: 'https://uecivil.com/guides/civil-engineering-lab-setup-checklist-india', priority: '0.85', changefreq: 'monthly', lastmod: today },
         { loc: 'https://uecivil.com/about', priority: '0.80', changefreq: 'weekly', lastmod: today },
         { loc: 'https://uecivil.com/contact', priority: '0.85', changefreq: 'weekly', lastmod: today },
         { loc: 'https://uecivil.com/unique-lab-instruments', priority: '0.90', changefreq: 'daily', lastmod: today }
     ];
 
-    // 2. Survey Solutions
+    // 2. Survey Solutions (Clean URLs)
     const surveyPages = [
         'contour-survey',
         'topography-survey',
@@ -42,7 +47,7 @@ const generateSitemapXml = async () => {
         'layout-demarcation',
         'road-alignment'
     ].map(survey => ({
-        loc: `https://uecivil.com/services?survey=${survey}`,
+        loc: `https://uecivil.com/services/${survey}`,
         priority: '0.85',
         changefreq: 'weekly',
         lastmod: today
@@ -63,8 +68,13 @@ const generateSitemapXml = async () => {
         lastmod: today
     }));
 
-    // 4. Dynamic Products directly from MongoDB (uses SEO slug for rich keyword indexing, fallback to _id)
-    const products = await Product.find({}, '_id name slug category alternativeNames updatedAt createdAt').lean();
+    // 4. Dynamic Categorized Products directly from MongoDB (newest first, SEO slug fallback to _id)
+    const products = await Product.find(
+        { category: { $exists: true, $type: 'string', $nin: ['', 'undefined', 'null'] } },
+        '_id name slug category alternativeNames updatedAt createdAt'
+    )
+        .sort({ createdAt: -1, _id: -1 })
+        .lean();
 
     const productPages = products.map(product => {
         let lastmod = today;

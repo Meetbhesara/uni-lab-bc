@@ -1,6 +1,27 @@
-﻿const Product = require('../models/Product');
+const Product = require('../models/Product');
 const SystemSettings = require('../models/SystemSettings');
+const { invalidateSitemapCache } = require('./sitemapController');
 const cloudinary = require('../configs/cloudinary');
+
+const INDEXNOW_KEY = 'uecivil-indexnow-2026a9f4c8e1';
+const notifyIndexNow = (slug) => {
+    if (!slug || typeof fetch !== 'function') return;
+    const productUrl = `https://uecivil.com/products/${slug}`;
+    fetch('https://api.indexnow.org/indexnow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+            host: 'uecivil.com',
+            key: INDEXNOW_KEY,
+            keyLocation: `https://uecivil.com/${INDEXNOW_KEY}.txt`,
+            urlList: [
+                productUrl,
+                'https://uecivil.com/products',
+                'https://uecivil.com/api/sitemap.xml'
+            ]
+        })
+    }).catch(() => {});
+};
 const fs = require('fs');
 const path = require('path');
 
@@ -171,7 +192,7 @@ const getProducts = async (req, res) => {
             query.category = { $exists: true, $type: 'string', $nin: ['', 'undefined', 'null'] };
         }
 
-        let products = await Product.find(query);
+        let products = await Product.find(query).sort({ createdAt: -1, _id: -1 });
 
         products = products.map(product => {
             // Flatten Maps (details) to ensure they appear as Objects in JSON
@@ -434,6 +455,8 @@ const createProduct = async (req, res) => {
         });
 
         const product = await newProduct.save();
+        invalidateSitemapCache();
+        notifyIndexNow(product.slug || product._id);
         console.log('âœ… createProduct SUCCESS:', { productId: product._id, name: product.name });
         res.json(product);
     } catch (err) {
@@ -639,6 +662,8 @@ const updateProduct = async (req, res) => {
         }
 
         await product.save();
+        invalidateSitemapCache();
+        notifyIndexNow(product.slug || product._id);
         console.log(`âœ… updateProduct SUCCESS for ID: ${req.params.id}`, { name: product.name });
         res.json(product);
 
@@ -685,6 +710,7 @@ const deleteProduct = async (req, res) => {
         }
 
         await product.deleteOne();
+        invalidateSitemapCache();
         res.json({ msg: 'Product removed' });
     } catch (err) {
         console.error('âŒ Error in deleteProduct:', err);
