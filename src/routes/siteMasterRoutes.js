@@ -1,4 +1,4 @@
-﻿const express = require('express');
+const express = require('express');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
@@ -28,7 +28,7 @@ router.get('/by-client/:clientId', async (req, res) => {
     }
 });
 
-const { getSiteMasterPath } = require('../utils/pathHelper');
+const { getSiteMasterPath, buildSiteFolderName } = require('../utils/pathHelper');
 
 // Dynamic Storage Configuration
 const storage = multer.diskStorage({
@@ -61,15 +61,14 @@ const storage = multer.diskStorage({
             if (clientObjId) {
                 const ClientMaster = require('../models/ClientMaster');
                 const clientRecord = await ClientMaster.findById(clientObjId);
-                if (clientRecord && clientRecord.clientId) {
-                    clientShortId = clientRecord.clientId;
+                if (clientRecord) {
+                    clientShortId = clientRecord.folderName || clientRecord.clientId || 'unknown_client';
                 }
             }
 
-            // Sanitize site name and combine with siteId for folder naming
+            // Sanitize site name in CAPITAL LETTERS and combine with siteId for folder naming
             siteId = siteId || 'unknown_id';
-            const siteNamePart = (siteName || 'unknown_site').trim().replace(/[<>:"/\\|?*]+/g, '_');
-            const siteSubfolder = `${siteId}-${siteNamePart}`;
+            const siteSubfolder = buildSiteFolderName(siteId, siteName);
 
             // Decide which subfolder to use based on the field name or documentType
             let sub = 'data'; // default

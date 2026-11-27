@@ -197,6 +197,7 @@ router.get('/', async (req, res) => {
                 { companyName: { $regex: search, $options: 'i' } },
                 { contactPersonName: { $regex: search, $options: 'i' } },
                 { senderCompanyName: { $regex: search, $options: 'i' } },
+                { sentBy: { $regex: search, $options: 'i' } },
                 { notes: { $regex: search, $options: 'i' } }
             ];
         }
@@ -204,6 +205,7 @@ router.get('/', async (req, res) => {
         const [data, total] = await Promise.all([
             Enquiry.find(filter)
                 .populate('products.productId')
+                .populate('sentById', 'name contactPersonName email')
                 .sort({ createdAt: -1 })
                 .skip(skip)
                 .limit(limit)

@@ -6,6 +6,88 @@ const fs = require('fs');
 const { sendWhatsapp } = require('../utils/whatsappService');
 const { broadcast } = require('../utils/sseManager');
 
+const getTodayIST = () => {
+    const istDate = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+    return istDate.toISOString().split('T')[0];
+};
+
+const applyDueIncrementsOnEmployee = (employee, todayStr = getTodayIST()) => {
+    if (!employee || !Array.isArray(employee.salaryHistory) || employee.salaryHistory.length === 0) {
+        return false;
+    }
+
+    const dueEntries = employee.salaryHistory
+        .filter(entry => entry.status === 'Scheduled' && entry.date && entry.date <= todayStr)
+        .sort((a, b) => {
+            const cmp = a.date.localeCompare(b.date);
+            if (cmp !== 0) return cmp;
+            return new Date(a.createdAt || 0) - new Date(b.createdAt || 0);
+        });
+
+    if (dueEntries.length === 0) return false;
+
+    for (const entry of dueEntries) {
+        const prevSal = Number(employee.salary) || 0;
+        const nextSal = Number(entry.newSalary) || 0;
+        const incAmt = nextSal - prevSal;
+        const pct = prevSal > 0 ? parseFloat(((incAmt / prevSal) * 100).toFixed(1)) : 0;
+
+        entry.previousSalary = prevSal;
+        entry.incrementAmount = incAmt;
+        entry.percentage = Number(pct);
+        entry.status = 'Applied';
+        entry.appliedAt = new Date();
+
+        employee.previousSalary = prevSal;
+        employee.salary = nextSal;
+        employee.salaryIncrementDate = entry.date;
+    }
+
+    return true;
+};
+
+const syncDueSalaryIncrements = async () => {
+    const todayStr = getTodayIST();
+    const candidates = await EmployeeMaster.find({
+        salaryHistory: {
+            $elemMatch: {
+                status: 'Scheduled',
+                date: { $lte: todayStr }
+            }
+        }
+    });
+
+    let updatedCount = 0;
+    for (const emp of candidates) {
+        if (applyDueIncrementsOnEmployee(emp, todayStr)) {
+            await emp.save();
+            updatedCount++;
+        }
+    }
+
+    if (updatedCount > 0) {
+        broadcast('employee-changed', { action: 'salary-incremented' });
+    }
+    return updatedCount;
+};
+
+const normalizeSalaryDateInput = (val) => {
+    if (val === undefined || val === null) return '';
+    const s = String(val).trim();
+    if (!s) return '';
+    const dayMatch = /^(\d{1,2})(?:st|nd|rd|th)?(?:\s+of\s+every\s+month)?$/i.exec(s);
+    if (dayMatch) {
+        const num = parseInt(dayMatch[1], 10);
+        if (num >= 1 && num <= 28) return String(num);
+    }
+    const isoMatch = /^\d{4}-\d{2}-(\d{2})$/.exec(s);
+    if (isoMatch) {
+        const num = parseInt(isoMatch[1], 10);
+        if (num >= 1 && num <= 28) return String(num);
+    }
+    return null;
+};
+
 const sendEmployeeDetailsNotification = async (employee, isNew = true, adminId = null) => {
     try {
         if (!employee.phone) {
@@ -194,13 +276,20 @@ const storeEmployeeMaster = async (req, res) => {
 
         const parsedBankDetails = parse(bankDetails) || {};
         const parsedCompanyItems = parse(companyItems) || {};
+        const normalizedSalaryDate = normalizeSalaryDateInput(salaryDate);
+        if (normalizedSalaryDate === null) {
+            return res.status(400).json({
+                success: false,
+                message: 'Salary disbursement day must be between 1st and 28th of every month'
+            });
+        }
 
         const record = new EmployeeMaster({
             empId: generatedEmpId,
             name,
             salary: Number(salary) || 0,
             previousSalary: Number(previousSalary) || 0,
-            salaryDate: (salaryDate || '').trim(),
+            salaryDate: normalizedSalaryDate,
             salaryStartDate: (salaryStartDate || '').trim(),
             salaryEndDate: (salaryEndDate || '').trim(),
             salaryIncrementDate: (salaryIncrementDate || '').trim(),
@@ -523,7 +612,16 @@ const updateEmployeeMaster = async (req, res) => {
         if (panNumber !== undefined) oldRecord.panNumber = (panNumber || '').trim().toUpperCase();
         if (voterIdNumber !== undefined) oldRecord.voterIdNumber = (voterIdNumber || '').trim().toUpperCase();
         if (drivingLicenseNumber !== undefined) oldRecord.drivingLicenseNumber = (drivingLicenseNumber || '').trim().toUpperCase();
-        if (salaryDate !== undefined) oldRecord.salaryDate = (salaryDate || '').trim();
+        if (salaryDate !== undefined) {
+            const normalizedSalaryDate = normalizeSalaryDateInput(salaryDate);
+            if (normalizedSalaryDate === null) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Salary disbursement day must be between 1st and 28th of every month'
+                });
+            }
+            oldRecord.salaryDate = normalizedSalaryDate;
+        }
         if (salaryStartDate !== undefined) oldRecord.salaryStartDate = (salaryStartDate || '').trim();
         if (salaryEndDate !== undefined) oldRecord.salaryEndDate = (salaryEndDate || '').trim();
         if (salaryIncrementDate !== undefined) oldRecord.salaryIncrementDate = (salaryIncrementDate || '').trim();
@@ -565,6 +663,7 @@ const updateEmployeeMaster = async (req, res) => {
 
 const getEmployees = async (req, res) => {
     try {
+        await syncDueSalaryIncrements();
         const User = require('../models/User');
         const adminUsers = await User.find({ isAdmin: true }).select('email').lean();
         const adminEmailSet = new Set(
@@ -625,6 +724,10 @@ const getEmployeeById = async (req, res) => {
         const _id = req.params.id;
         const employee = await EmployeeMaster.findById(_id);
         if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
+        if (applyDueIncrementsOnEmployee(employee)) {
+            await employee.save();
+            broadcast('employee-changed', { action: 'salary-incremented' });
+        }
         res.json({ success: true, data: employee });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -1257,6 +1360,10 @@ const addSalaryIncrement = async (req, res) => {
         const employee = await EmployeeMaster.findById(_id);
         if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
 
+        const todayStr = getTodayIST();
+        // Activate any previously scheduled increments whose effective date has already arrived
+        applyDueIncrementsOnEmployee(employee, todayStr);
+
         const prevSalary = Number(employee.salary) || 0;
         let finalNewSalary = 0;
         let finalIncrementAmount = 0;
@@ -1271,8 +1378,17 @@ const addSalaryIncrement = async (req, res) => {
             return res.status(400).json({ success: false, message: 'New salary or increment amount is required' });
         }
 
+        if (!Number.isFinite(finalNewSalary) || finalNewSalary < 0) {
+            return res.status(400).json({ success: false, message: 'Valid non-negative salary amount is required' });
+        }
+
+        const dateStr = (incrementDate || todayStr).trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+            return res.status(400).json({ success: false, message: 'Invalid increment date format (expected YYYY-MM-DD)' });
+        }
+
+        const isFutureIncrement = dateStr > todayStr;
         const percentage = prevSalary > 0 ? parseFloat(((finalIncrementAmount / prevSalary) * 100).toFixed(1)) : 0;
-        const dateStr = incrementDate || new Date().toISOString().split('T')[0];
 
         const historyEntry = {
             date: dateStr,
@@ -1280,7 +1396,9 @@ const addSalaryIncrement = async (req, res) => {
             newSalary: finalNewSalary,
             incrementAmount: finalIncrementAmount,
             percentage: Number(percentage),
-            remarks: remarks || 'Salary Revision',
+            remarks: remarks || (isFutureIncrement ? 'Scheduled Future Revision' : 'Salary Revision'),
+            status: isFutureIncrement ? 'Scheduled' : 'Applied',
+            ...(isFutureIncrement ? {} : { appliedAt: new Date() }),
             createdAt: new Date()
         };
 
@@ -1289,20 +1407,58 @@ const addSalaryIncrement = async (req, res) => {
         }
         employee.salaryHistory.unshift(historyEntry);
 
-        employee.previousSalary = prevSalary;
-        employee.salary = finalNewSalary;
-        employee.salaryIncrementDate = dateStr;
+        if (!isFutureIncrement) {
+            employee.previousSalary = prevSalary;
+            employee.salary = finalNewSalary;
+            employee.salaryIncrementDate = dateStr;
+        }
 
         await employee.save();
-        broadcast('employee-changed', { action: 'salary-incremented' });
+        broadcast('employee-changed', { action: isFutureIncrement ? 'salary-increment-scheduled' : 'salary-incremented' });
 
         res.json({
             success: true,
-            message: `Salary incremented to ₹${finalNewSalary.toLocaleString()} (+₹${finalIncrementAmount.toLocaleString()})`,
+            isScheduled: isFutureIncrement,
+            message: isFutureIncrement
+                ? `Future salary increment to ₹${finalNewSalary.toLocaleString()} scheduled for ${dateStr}. Current monthly salary remains ₹${prevSalary.toLocaleString()}.`
+                : `Salary incremented to ₹${finalNewSalary.toLocaleString()} (+₹${finalIncrementAmount.toLocaleString()})`,
             data: employee
         });
     } catch (error) {
         console.error('Error in addSalaryIncrement:', error);
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+const cancelScheduledIncrement = async (req, res) => {
+    try {
+        const { id, historyId } = req.params;
+        const employee = await EmployeeMaster.findById(id);
+        if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
+
+        const idx = Array.isArray(employee.salaryHistory)
+            ? employee.salaryHistory.findIndex(item => String(item._id) === String(historyId))
+            : -1;
+
+        if (idx === -1) {
+            return res.status(404).json({ success: false, message: 'Increment record not found' });
+        }
+
+        if (employee.salaryHistory[idx].status !== 'Scheduled') {
+            return res.status(400).json({ success: false, message: 'Only future scheduled increments can be cancelled' });
+        }
+
+        employee.salaryHistory.splice(idx, 1);
+        await employee.save();
+        broadcast('employee-changed', { action: 'salary-increment-cancelled' });
+
+        res.json({
+            success: true,
+            message: 'Scheduled future increment cancelled',
+            data: employee
+        });
+    } catch (error) {
+        console.error('Error in cancelScheduledIncrement:', error);
         res.status(500).json({ success: false, message: error.message });
     }
 };
@@ -1318,7 +1474,16 @@ const updateSalaryDate = async (req, res) => {
         const employee = await EmployeeMaster.findById(_id);
         if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
 
-        if (salaryDate !== undefined) employee.salaryDate = (salaryDate || '').trim();
+        if (salaryDate !== undefined) {
+            const normalizedSalaryDate = normalizeSalaryDateInput(salaryDate);
+            if (normalizedSalaryDate === null) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Salary disbursement day must be between 1st and 28th of every month'
+                });
+            }
+            employee.salaryDate = normalizedSalaryDate;
+        }
         if (salaryStartDate !== undefined) employee.salaryStartDate = (salaryStartDate || '').trim();
         if (salaryEndDate !== undefined) employee.salaryEndDate = (salaryEndDate || '').trim();
         await employee.save();
@@ -1418,6 +1583,8 @@ module.exports = {
     deleteEmployeeMaster,
     updateMonthlyPayment,
     addSalaryIncrement,
+    cancelScheduledIncrement,
+    syncDueSalaryIncrements,
     updateSalaryDate,
     uploadSalarySlips,
     uploadJoiningLetter,

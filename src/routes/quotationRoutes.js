@@ -3,8 +3,9 @@ const router = express.Router();
 const quotationController = require('../controllers/quotationController');
 const { sendFollowUpReminders } = require('../cron/followUpCron');
 const auth = require('../middlewares/auth');
+const authOptional = require('../middlewares/authOptional');
 
-router.post('/', quotationController.createQuotation);
+router.post('/', authOptional, quotationController.createQuotation);
 
 // Dashboard fast-stats: counts only, no full documents
 router.get('/stats', async (req, res) => {

@@ -1,4 +1,4 @@
-﻿const mongoose = require('mongoose');
+const mongoose = require('mongoose');
 
 const DocumentSchema = new mongoose.Schema({
     name: { type: String, required: true },
@@ -16,6 +16,16 @@ const ClientMasterSchema = new mongoose.Schema({
         type: String,
         trim: true,
         required: true
+    },
+    folderName: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    storagePath: {
+        type: String,
+        trim: true,
+        default: ''
     },
     refNo: {
         type: String,

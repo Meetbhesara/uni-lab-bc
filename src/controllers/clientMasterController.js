@@ -4,6 +4,64 @@ const path = require('path');
 const fs = require('fs');
 const { broadcast } = require('../utils/sseManager');
 const { addToGoogleContacts } = require('../utils/googleContacts');
+const {
+    buildClientFolderName,
+    getClientIdRangeForName,
+    resolveExistingClientFolder
+} = require('../utils/pathHelper');
+
+const getClientMasterStorageRoots = () => {
+    const useNas = process.env.USE_NAS === 'true';
+    let nasBase = process.env.NAS_BASE_PATH || '/app/storage';
+    if (useNas && !nasBase.startsWith('/')) nasBase = '/' + nasBase;
+    const localBase = process.env.LOCAL_BASE_PATH || './uploads';
+    const absoluteLocalBase = path.isAbsolute(localBase) ? localBase : path.join(process.cwd(), localBase);
+
+    const localClientRoot = path.join(absoluteLocalBase, 'client_master');
+    const nasClientRoot = path.join(nasBase, 'client_master');
+    const activeClientRoot = useNas ? nasClientRoot : localClientRoot;
+
+    return { useNas, localClientRoot, nasClientRoot, activeClientRoot };
+};
+
+const computeNextClientIdForName = async (clientName) => {
+    const { base, max } = getClientIdRangeForName(clientName);
+    const existingClients = await ClientMaster.find({}, { clientId: 1 }).lean();
+    let maxInBucket = null;
+
+    for (const c of existingClients) {
+        if (!c.clientId) continue;
+        const parsed = parseInt(String(c.clientId).trim(), 10);
+        if (!Number.isNaN(parsed) && parsed >= base && parsed <= max) {
+            if (maxInBucket === null || parsed > maxInBucket) {
+                maxInBucket = parsed;
+            }
+        }
+    }
+
+    return String(maxInBucket !== null ? maxInBucket + 1 : base);
+};
+
+const moveFileIntoFolder = (fileObj, targetDir) => {
+    if (!fileObj || !fileObj.path) return fileObj?.path || '';
+    if (!fs.existsSync(targetDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+    }
+    const currentDir = path.dirname(fileObj.path);
+    const fileName = path.basename(fileObj.path);
+    const destPath = path.join(targetDir, fileName);
+
+    if (path.resolve(currentDir) !== path.resolve(targetDir) && fs.existsSync(fileObj.path)) {
+        fs.renameSync(fileObj.path, destPath);
+        try {
+            if (fs.existsSync(currentDir) && fs.readdirSync(currentDir).length === 0) {
+                fs.rmdirSync(currentDir);
+            }
+        } catch (e) {}
+        return destPath;
+    }
+    return fileObj.path;
+};
 
 const parseContactNumbers = (input) => {
     if (!input) return [];
@@ -58,93 +116,111 @@ const storeClientMaster = async (req, res) => {
         } = req.body;
         const files = req.files;
 
-        // Auto-generate Client ID (without separate Counter collection)
-        const lastClient = await ClientMaster.findOne({}, { clientId: 1 }).sort({ clientId: -1 });
-        let nextSeq = 1;
-        if (lastClient && lastClient.clientId) {
-            nextSeq = parseInt(lastClient.clientId) + 1;
-        }
-        const generatedClientId = String(nextSeq).padStart(5, '0');
-
-        // Folder naming: clientId
-        const namePart = (clientName || 'unknown_client').trim().replace(/[^a-z0-9]/gi, '_').toLowerCase();
-        const idPart = generatedClientId.toLowerCase();
-        const folderName = idPart;
-
-        // If folder created by multer (using req.body.clientId) is different, rename it
-        const reqClientId = (req.body.clientId || '').toLowerCase();
-        console.log(`[RENAME DEBUG] reqClientId: "${reqClientId}", idPart: "${idPart}", condition met: ${!!(reqClientId && reqClientId !== idPart)}`);
-        if (reqClientId && reqClientId !== idPart) {
-            const useNas = process.env.USE_NAS === 'true';
-            const nasBase = process.env.NAS_BASE_PATH || '/volume1/work';
-            const localBase = process.env.LOCAL_BASE_PATH || './uploads';
-
-            const tempFolderName = reqClientId;
-            const absoluteLocalBase = path.isAbsolute(localBase) ? localBase : path.join(process.cwd(), localBase);
-            const oldDir = path.join(absoluteLocalBase, 'client_master', tempFolderName);
-            const newDir = path.join(absoluteLocalBase, 'client_master', folderName);
-            console.log(`[RENAME DEBUG] Local oldDir: "${oldDir}", exists: ${fs.existsSync(oldDir)}`);
-            if (fs.existsSync(oldDir)) {
-                console.log(`[RENAME DEBUG] Local rename executing: "${oldDir}" -> "${newDir}"`);
-                fs.renameSync(oldDir, newDir);
-            }
-
-            console.log(`[RENAME DEBUG] useNas: ${useNas}`);
-            if (useNas) {
-                const oldNas = path.join(nasBase, 'myapp', 'client_master', tempFolderName);
-                const newNas = path.join(nasBase, 'myapp', 'client_master', folderName);
-                console.log(`[RENAME DEBUG] NAS oldNas: "${oldNas}", exists: ${fs.existsSync(oldNas)}`);
-                if (fs.existsSync(oldNas)) {
-                    console.log(`[RENAME DEBUG] NAS rename executing: "${oldNas}" -> "${newNas}"`);
-                    fs.renameSync(oldNas, newNas);
-                }
-            }
+        if (!clientName || !String(clientName).trim()) {
+            return res.status(400).json({ success: false, message: 'Client Name is required' });
         }
 
-        const documents = [];
-        if (files) {
-            const processFile = (file, type) => {
-                const f = Array.isArray(file) ? file[0] : file;
-                return {
-                    name: f.originalname,
-                    type,
-                    url: `/uploads/client_master/${folderName}/${path.basename(f.path)}`,
-                    path: f.path
-                };
-            };
-            if (files.gstCert) documents.push(processFile(files.gstCert, 'GST'));
-            if (files.msmeCert) documents.push(processFile(files.msmeCert, 'MSME'));
-        }
+        const { activeClientRoot } = getClientMasterStorageRoots();
 
         // Build emails array: prefer new `emails` field, fall back to legacy `email`
         const parsedEmails = parseEmails(emails);
         const primaryEmail = email ? email.trim().toLowerCase() : '';
-        // Merge: if emails array provided, use it; otherwise use single email as array
         const finalEmails = parsedEmails.length > 0
             ? parsedEmails
             : (primaryEmail ? [primaryEmail] : []);
 
-        const record = new ClientMaster({
-            clientId: generatedClientId,
-            clientName,
-            refNo,
-            email: finalEmails[0] || primaryEmail || '',   // legacy field = first email
-            emails: finalEmails,                            // new multi-email field
-            contactPerson: {
-                name: contactPersonName || '',
-                phone: contactPersonPhone || ''
-            },
-            panCard,
-            clientAddress,
-            pincode,
-            state,
-            contactNumbers: parseContactNumbers(contactNumbers),
-            gstNo,
-            msmeNo,
-            documents
-        });
+        let generatedClientId = await computeNextClientIdForName(clientName);
+        let folderName = buildClientFolderName(generatedClientId, clientName);
+        let targetDir = path.join(activeClientRoot, folderName);
 
-        await record.save();
+        if (!fs.existsSync(targetDir)) {
+            fs.mkdirSync(targetDir, { recursive: true });
+        }
+
+        // Move any multer-uploaded files into the canonical "<clientId>-<CAPITAL CLIENT NAME>" folder
+        const uploadedEntries = [];
+        const collectFile = (file, type) => {
+            if (!file) return;
+            const f = Array.isArray(file) ? file[0] : file;
+            if (!f) return;
+            const finalPath = moveFileIntoFolder(f, targetDir);
+            uploadedEntries.push({
+                name: f.originalname,
+                type,
+                fileName: path.basename(finalPath),
+                path: finalPath
+            });
+        };
+        if (files) {
+            collectFile(files.gstCert, 'GST');
+            collectFile(files.msmeCert, 'MSME');
+        }
+
+        const buildDocumentsForFolder = (folder, dirPath) =>
+            uploadedEntries.map(entry => ({
+                name: entry.name,
+                type: entry.type,
+                url: `/uploads/client_master/${folder}/${entry.fileName}`,
+                path: path.join(dirPath, entry.fileName)
+            }));
+
+        let record = null;
+        const maxRetries = 5;
+        for (let attempt = 0; attempt < maxRetries; attempt++) {
+            if (attempt > 0) {
+                const nextNum = parseInt(generatedClientId, 10) + 1;
+                const nextClientId = String(nextNum);
+                const nextFolder = buildClientFolderName(nextClientId, clientName);
+                const nextDir = path.join(activeClientRoot, nextFolder);
+                if (fs.existsSync(targetDir) && path.resolve(targetDir) !== path.resolve(nextDir)) {
+                    if (!fs.existsSync(nextDir)) fs.mkdirSync(nextDir, { recursive: true });
+                    uploadedEntries.forEach(entry => {
+                        const oldFile = path.join(targetDir, entry.fileName);
+                        const newFile = path.join(nextDir, entry.fileName);
+                        if (fs.existsSync(oldFile)) fs.renameSync(oldFile, newFile);
+                        entry.path = newFile;
+                    });
+                    try {
+                        if (fs.readdirSync(targetDir).length === 0) fs.rmdirSync(targetDir);
+                    } catch (e) {}
+                }
+                generatedClientId = nextClientId;
+                folderName = nextFolder;
+                targetDir = nextDir;
+            }
+
+            record = new ClientMaster({
+                clientId: generatedClientId,
+                clientName: String(clientName).trim(),
+                folderName,
+                storagePath: `/uploads/client_master/${folderName}`,
+                refNo: refNo || generatedClientId,
+                email: finalEmails[0] || primaryEmail || '',
+                emails: finalEmails,
+                contactPerson: {
+                    name: contactPersonName || '',
+                    phone: contactPersonPhone || ''
+                },
+                panCard,
+                clientAddress,
+                pincode,
+                state,
+                contactNumbers: parseContactNumbers(contactNumbers),
+                gstNo,
+                msmeNo,
+                documents: buildDocumentsForFolder(folderName, targetDir)
+            });
+
+            try {
+                await record.save();
+                break;
+            } catch (saveErr) {
+                if (saveErr && saveErr.code === 11000 && attempt < maxRetries - 1) {
+                    continue;
+                }
+                throw saveErr;
+            }
+        }
 
         broadcast('client-changed', { action: 'created' });
 
@@ -193,59 +269,49 @@ const updateClientMaster = async (req, res) => {
         } = req.body;
         const files = req.files;
 
-        const oldIdPart = (oldRecord.clientId || '').toLowerCase();
-        const oldFolderName = oldIdPart;
-        const newFolderName = oldIdPart;
+        const { activeClientRoot } = getClientMasterStorageRoots();
+        const effectiveClientName = (clientName !== undefined ? clientName : oldRecord.clientName) || '';
+        const newFolderName = buildClientFolderName(oldRecord.clientId, effectiveClientName);
+        const existingResolvedDir = resolveExistingClientFolder(
+            activeClientRoot,
+            oldRecord.clientId,
+            oldRecord.folderName || oldRecord.clientId
+        );
+        const oldFolderName = path.basename(existingResolvedDir);
+        const newDir = path.join(activeClientRoot, newFolderName);
 
-        if (oldFolderName !== newFolderName) {
-            const useNas = process.env.USE_NAS === 'true';
-            const nasBase = process.env.NAS_BASE_PATH || '/volume1/work';
-            const localBase = process.env.LOCAL_BASE_PATH || './uploads';
-
-            const absoluteLocalBase = path.isAbsolute(localBase) ? localBase : path.join(process.cwd(), localBase);
-            const oldLocalDir = path.join(absoluteLocalBase, 'client_master', oldFolderName);
-            const newLocalDir = path.join(absoluteLocalBase, 'client_master', newFolderName);
-
-            if (fs.existsSync(oldLocalDir)) {
-                if (fs.existsSync(newLocalDir)) {
-                    fs.readdirSync(oldLocalDir).forEach(file => {
-                        const src = path.join(oldLocalDir, file);
-                        const dest = path.join(newLocalDir, file);
-                        if (!fs.existsSync(dest)) fs.renameSync(src, dest);
-                    });
-                    fs.rmSync(oldLocalDir, { recursive: true, force: true });
-                } else {
-                    fs.renameSync(oldLocalDir, newLocalDir);
-                }
+        if (oldFolderName && oldFolderName !== newFolderName && fs.existsSync(existingResolvedDir)) {
+            if (fs.existsSync(newDir)) {
+                fs.readdirSync(existingResolvedDir).forEach(file => {
+                    const src = path.join(existingResolvedDir, file);
+                    const dest = path.join(newDir, file);
+                    if (!fs.existsSync(dest)) fs.renameSync(src, dest);
+                });
+                fs.rmSync(existingResolvedDir, { recursive: true, force: true });
+            } else {
+                fs.renameSync(existingResolvedDir, newDir);
             }
-
-            if (useNas) {
-                const oldNasDir = path.join(nasBase, 'myapp', 'client_master', oldFolderName);
-                const newNasDir = path.join(nasBase, 'myapp', 'client_master', newFolderName);
-                if (fs.existsSync(oldNasDir)) {
-                    if (fs.existsSync(newNasDir)) {
-                        fs.readdirSync(oldNasDir).forEach(file => {
-                            const src = path.join(oldNasDir, file);
-                            const dest = path.join(newNasDir, file);
-                            if (!fs.existsSync(dest)) fs.renameSync(src, dest);
-                        });
-                        fs.rmSync(oldNasDir, { recursive: true, force: true });
-                    } else {
-                        fs.renameSync(oldNasDir, newNasDir);
-                    }
-                }
-            }
+        } else if (!fs.existsSync(newDir)) {
+            fs.mkdirSync(newDir, { recursive: true });
         }
 
         const updateUrlPath = (doc) => {
-            if (oldFolderName !== newFolderName && doc.url) {
-                doc.url = doc.url.replace(`/client_master/${oldFolderName}/`, `/client_master/${newFolderName}/`);
-                if (doc.path) doc.path = doc.path.replace(`${oldFolderName}`, `${newFolderName}`);
+            if (oldFolderName && oldFolderName !== newFolderName) {
+                if (doc.url) {
+                    doc.url = doc.url.replace(`/client_master/${oldFolderName}/`, `/client_master/${newFolderName}/`);
+                }
+                if (doc.path) {
+                    doc.path = doc.path
+                        .replace(`/client_master/${oldFolderName}/`, `/client_master/${newFolderName}/`)
+                        .replace(`\\client_master\\${oldFolderName}\\`, `\\client_master\\${newFolderName}\\`);
+                }
             }
             return doc;
         };
 
-        if (clientName !== undefined) oldRecord.clientName = clientName;
+        if (clientName !== undefined) oldRecord.clientName = String(clientName).trim();
+        oldRecord.folderName = newFolderName;
+        oldRecord.storagePath = `/uploads/client_master/${newFolderName}`;
         if (refNo !== undefined) oldRecord.refNo = refNo;
 
         // Update emails - prefer new emails array, fall back to single email field
@@ -291,16 +357,17 @@ const updateClientMaster = async (req, res) => {
         // Existing docs update paths
         oldRecord.documents = oldRecord.documents.map(doc => updateUrlPath(doc));
 
-        // New files
+        // New files (ensure relocated into canonical newDir if Multer used an earlier name)
         if (files) {
             const processFile = (file, type) => {
                 const f = Array.isArray(file) ? file[0] : file;
+                const finalPath = moveFileIntoFolder(f, newDir);
                 oldRecord.documents = oldRecord.documents.filter(d => d.type !== type);
                 oldRecord.documents.push({
                     name: f.originalname,
                     type,
-                    url: `/uploads/client_master/${newFolderName}/${path.basename(f.path)}`,
-                    path: f.path
+                    url: `/uploads/client_master/${newFolderName}/${path.basename(finalPath)}`,
+                    path: finalPath
                 });
             };
             if (files.gstCert) processFile(files.gstCert, 'GST');
@@ -308,6 +375,33 @@ const updateClientMaster = async (req, res) => {
         }
 
         await oldRecord.save();
+
+        // Keep child SiteMaster document URLs/paths aligned if the client folder was renamed
+        if (oldFolderName && oldFolderName !== newFolderName) {
+            const SiteMaster = require('../models/SiteMaster');
+            const sites = await SiteMaster.find({ client: oldRecord._id });
+            for (const site of sites) {
+                if (Array.isArray(site.documents) && site.documents.length > 0) {
+                    let changed = false;
+                    site.documents.forEach(doc => {
+                        if (doc.url && doc.url.includes(`/client_master/${oldFolderName}/`)) {
+                            doc.url = doc.url.replace(`/client_master/${oldFolderName}/`, `/client_master/${newFolderName}/`);
+                            changed = true;
+                        }
+                        if (doc.path) {
+                            const updatedPath = doc.path
+                                .replace(`/client_master/${oldFolderName}/`, `/client_master/${newFolderName}/`)
+                                .replace(`\\client_master\\${oldFolderName}\\`, `\\client_master\\${newFolderName}\\`);
+                            if (updatedPath !== doc.path) {
+                                doc.path = updatedPath;
+                                changed = true;
+                            }
+                        }
+                    });
+                    if (changed) await site.save();
+                }
+            }
+        }
         broadcast('client-changed', { action: 'updated' });
 
         // Sync to Google Contacts on update (asynchronous, non-blocking)
@@ -355,13 +449,13 @@ const getClients = async (req, res) => {
 
 const getNextClientId = async (req, res) => {
     try {
-        const lastClient = await ClientMaster.findOne({}, { clientId: 1 }).sort({ clientId: -1 });
-        let nextSeq = 1;
-        if (lastClient && lastClient.clientId) {
-            nextSeq = parseInt(lastClient.clientId) + 1;
+        const clientName = (req.query.clientName || '').trim();
+        if (!clientName) {
+            return res.json({ success: true, nextId: '', folderName: '' });
         }
-        const nextId = String(nextSeq).padStart(5, '0');
-        res.json({ success: true, nextId });
+        const nextId = await computeNextClientIdForName(clientName);
+        const folderName = buildClientFolderName(nextId, clientName);
+        res.json({ success: true, nextId, folderName });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -377,10 +471,15 @@ const deleteClientMaster = async (req, res) => {
         const SiteMaster = require('../models/SiteMaster');
         await SiteMaster.deleteMany({ client: _id });
 
-        // Optional: Delete physical files if folder structure is ID-based
-        const folderPath = path.join(process.cwd(), 'uploads', 'client_master', record.clientId || '');
-        if (record.clientId && fs.existsSync(folderPath)) {
-            fs.rmSync(folderPath, { recursive: true, force: true });
+        // Delete physical files folder (supports both "<clientId>-<CAPITAL NAME>" and legacy "<clientId>" on Local/NAS)
+        const { activeClientRoot } = getClientMasterStorageRoots();
+        const candidateDir = resolveExistingClientFolder(
+            activeClientRoot,
+            record.clientId,
+            record.folderName || record.clientId
+        );
+        if ((record.folderName || record.clientId) && fs.existsSync(candidateDir)) {
+            fs.rmSync(candidateDir, { recursive: true, force: true });
         }
 
         res.json({ success: true, message: 'Client deleted successfully' });

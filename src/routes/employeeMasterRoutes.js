@@ -14,6 +14,7 @@ const {
     getEmployeeById, 
     updateMonthlyPayment, 
     addSalaryIncrement,
+    cancelScheduledIncrement,
     updateSalaryDate,
     uploadSalarySlips,
     uploadJoiningLetter,
@@ -108,6 +109,7 @@ router.get('/:id/attendance-summary', auth, checkPermission('employeeMaster_paym
 router.get('/:id/attendance-detail', auth, checkPermission('employeeMaster_payment', 'read'), getAttendanceDetail);
 router.put('/:id/monthly-payment', auth, checkPermission('employeeMaster_payment', 'write'), updateMonthlyPayment);
 router.put('/:id/salary-increment', auth, checkPermission('employeeMaster_payment', 'write'), addSalaryIncrement);
+router.delete('/:id/salary-increment/:historyId', auth, checkPermission('employeeMaster_payment', 'write'), cancelScheduledIncrement);
 router.put('/:id/salary-date', auth, checkPermission('employeeMaster_payment', 'write'), updateSalaryDate);
 router.post('/:id/salary-slips', auth, checkPermission('employeeMaster_payment', 'write'), upload.array('salarySlips', 10), uploadSalarySlips);
 router.post('/:id/joining-letter', auth, checkPermission('employeeMaster_form', 'write'), upload.single('joiningLetter'), uploadJoiningLetter);

@@ -18,6 +18,8 @@ connectDB().then(() => {
     autoGenerateMonthSchedules();
     const { ensureProductSlugs } = require('./utils/slugify');
     ensureProductSlugs();
+    const { syncDueSalaryIncrements } = require('./controllers/employeeMasterController');
+    syncDueSalaryIncrements().catch(err => console.error('Initial salary increment sync error:', err.message));
 });
 
 const productRoutes = require('./routes/productRoutes');
@@ -229,6 +231,13 @@ initializeWhatsapp();
 
 // Start daily 9 AM follow-up reminder cron
 startFollowUpCron();
+
+// Activate scheduled future salary increments daily at 12:01 AM IST
+const cron = require('node-cron');
+const { syncDueSalaryIncrements } = require('./controllers/employeeMasterController');
+cron.schedule('0 1 0 * * *', () => {
+    syncDueSalaryIncrements().catch(err => console.error('[SalaryIncrementCron] Error:', err.message));
+}, { timezone: 'Asia/Kolkata' });
 
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => console.log(`Server started on port ${PORT}`));

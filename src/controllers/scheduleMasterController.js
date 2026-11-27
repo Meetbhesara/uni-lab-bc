@@ -1109,9 +1109,10 @@ const completeSchedule = async (req, res) => {
         const site = await SiteMaster.findById(siteId);
         if (!site) return res.status(404).json({ success: false, message: 'Related site not found' });
 
+        const { buildSiteFolderName } = require('../utils/pathHelper');
         const clientData = await ClientMaster.findById(clientId);
-        const clientShortId = clientData?.clientId?.toLowerCase() || 'unknown_client';
-        const siteSubfolder = (site.siteName || 'unknown_site').trim().replace(/[^a-z0-9]/gi, '_').toLowerCase();
+        const clientShortId = clientData?.folderName || clientData?.clientId?.toLowerCase() || 'unknown_client';
+        const siteSubfolder = buildSiteFolderName(site.siteId || '0000', site.siteName);
 
         const newDocs = [];
         const processFiles = (fieldFiles, subfolder) => {

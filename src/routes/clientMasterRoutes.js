@@ -4,28 +4,46 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const { storeClientMaster, updateClientMaster, getClients, getNextClientId, deleteClientMaster } = require('../controllers/clientMasterController');
+const { buildClientFolderName, resolveExistingClientFolder } = require('../utils/pathHelper');
 
 // Dynamic Storage Configuration
 const storage = multer.diskStorage({
-    destination: (req, file, cb) => {
+    destination: async (req, file, cb) => {
         const useNas = process.env.USE_NAS;
         let nasBase = process.env.NAS_BASE_PATH || '/app/storage';
         if (useNas === 'true' && !nasBase.startsWith('/')) nasBase = '/' + nasBase;
         const localBase = process.env.LOCAL_BASE_PATH || './uploads';
+        const absoluteLocalBase = path.isAbsolute(localBase) ? localBase : path.join(process.cwd(), localBase);
+        const clientMasterRoot = useNas === 'true'
+            ? path.join(nasBase, 'client_master')
+            : path.join(absoluteLocalBase, 'client_master');
 
-        const namePart = (req.body.clientName || 'unknown_client').trim().replace(/[^a-z0-9]/gi, '_').toLowerCase();
-        const idPart = (req.body.clientId || 'unknown').trim().replace(/[^a-z0-9]/gi, '_').toLowerCase();
-        const folderName = idPart;
+        let clientIdVal = (req.body.clientId || '').trim();
+        let clientNameVal = (req.body.clientName || '').trim();
+        let folderName = '';
 
-        let targetDir;
-        if (useNas === 'true') {
-            targetDir = path.join(nasBase, 'client_master', folderName);
-            console.log('NAS MODE: targetDir is', targetDir);
-        } else {
-            const absoluteLocalBase = path.isAbsolute(localBase) ? localBase : path.join(process.cwd(), localBase);
-            targetDir = path.join(absoluteLocalBase, 'client_master', folderName);
-            console.log('LOCAL MODE: targetDir is', targetDir);
+        // On update (PUT /:id), look up existing client record if fields aren't parsed yet
+        if (req.params && req.params.id && (!clientIdVal || !clientNameVal)) {
+            try {
+                const ClientMaster = require('../models/ClientMaster');
+                const existing = await ClientMaster.findById(req.params.id).lean();
+                if (existing) {
+                    if (!clientIdVal) clientIdVal = existing.clientId || '';
+                    if (!clientNameVal) clientNameVal = existing.clientName || '';
+                    if (existing.folderName) folderName = existing.folderName;
+                }
+            } catch (e) {}
         }
+
+        if (!folderName) {
+            folderName = clientIdVal
+                ? buildClientFolderName(clientIdVal, clientNameVal)
+                : buildClientFolderName('unknown', clientNameVal);
+        }
+
+        const targetDir = clientIdVal
+            ? resolveExistingClientFolder(clientMasterRoot, clientIdVal, folderName)
+            : path.join(clientMasterRoot, folderName);
 
         if (!fs.existsSync(targetDir)) {
             console.log('Creating directory:', targetDir);

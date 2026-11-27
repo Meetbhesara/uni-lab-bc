@@ -13,10 +13,7 @@ const getCompanies = async (req, res) => {
 
 const getCompanyTypes = async (req, res) => {
     try {
-        const types = await CompanyMaster.distinct('companyType');
-        const defaultTypes = ['Unique Lab Instruments', 'Unique Survey'];
-        const allTypes = Array.from(new Set([...defaultTypes, ...types.filter(Boolean)]));
-        res.status(200).json({ success: true, data: allTypes });
+        res.status(200).json({ success: true, data: [] });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -25,12 +22,8 @@ const getCompanyTypes = async (req, res) => {
 const storeCompany = async (req, res) => {
     try {
         const data = req.body;
-        
-        if (data.companyType && !data.division) {
-            data.division = data.companyType;
-        } else if (data.division && !data.companyType) {
-            data.companyType = data.division;
-        }
+        delete data.companyType;
+        delete data.division;
         
         if (typeof data.bankDetails === 'string') {
             try {
@@ -134,12 +127,8 @@ const updateCompany = async (req, res) => {
     try {
         const { id } = req.params;
         const data = req.body;
-        
-        if (data.companyType && !data.division) {
-            data.division = data.companyType;
-        } else if (data.division && !data.companyType) {
-            data.companyType = data.division;
-        }
+        delete data.companyType;
+        delete data.division;
         
         if (typeof data.bankDetails === 'string') {
             try {

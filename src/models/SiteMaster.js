@@ -12,6 +12,7 @@ const SiteMasterSchema = new mongoose.Schema({
     siteName: {
         type: String,
         trim: true,
+        uppercase: true,
         required: true
     },
     workForAppley: {

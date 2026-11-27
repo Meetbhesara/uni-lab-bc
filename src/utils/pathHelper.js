@@ -1,5 +1,64 @@
-﻿const fs = require('fs');
+const fs = require('fs');
 const path = require('path');
+
+/**
+ * Sanitizes client name for folder naming in CAPITAL LETTERS.
+ */
+function sanitizeClientFolderNamePart(clientName) {
+    const cleaned = String(clientName || 'UNKNOWN_CLIENT')
+        .trim()
+        .replace(/[<>:"/\\|?*]+/g, '_')
+        .replace(/\s+/g, ' ')
+        .toUpperCase();
+    return cleaned || 'UNKNOWN_CLIENT';
+}
+
+/**
+ * Builds canonical client folder name: "<clientId>-<CAPITAL CLIENT NAME>"
+ */
+function buildClientFolderName(clientId, clientName) {
+    const idStr = String(clientId || '').trim();
+    const namePart = sanitizeClientFolderNamePart(clientName);
+    return idStr ? `${idStr}-${namePart}` : namePart;
+}
+
+/**
+ * Sanitizes site name for folder naming in CAPITAL LETTERS.
+ */
+function sanitizeSiteFolderNamePart(siteName) {
+    const cleaned = String(siteName || 'UNKNOWN_SITE')
+        .trim()
+        .replace(/[<>:"/\\|?*]+/g, '_')
+        .replace(/\s+/g, ' ')
+        .toUpperCase();
+    return cleaned || 'UNKNOWN_SITE';
+}
+
+/**
+ * Builds canonical site folder name: "<siteId>-<CAPITAL SITE NAME>"
+ */
+function buildSiteFolderName(siteId, siteName) {
+    const idStr = String(siteId || '').trim();
+    const namePart = sanitizeSiteFolderNamePart(siteName);
+    return idStr ? `${idStr}-${namePart}` : namePart;
+}
+
+/**
+ * Returns the numeric ID range { base, max } for a client name's starting letter:
+ * A -> 100000..199999, B -> 200000..299999, ..., Z -> 2600000..2699999.
+ * Non-A-Z fallback -> 2700000..2799999.
+ */
+function getClientIdRangeForName(clientName) {
+    const trimmed = String(clientName || '').trim().toUpperCase();
+    const firstChar = trimmed.charAt(0);
+    const code = firstChar ? firstChar.charCodeAt(0) : 0;
+    if (code >= 65 && code <= 90) {
+        const letterIndex = code - 64; // A=1, B=2, ..., Z=26
+        const base = letterIndex * 100000;
+        return { base, max: base + 99999, letter: firstChar };
+    }
+    return { base: 2700000, max: 2799999, letter: 'OTHER' };
+}
 
 /**
  * Resolves an existing folder inside parentDir using case-insensitive matching.
@@ -18,6 +77,45 @@ function resolveExistingFolder(parentDir, desiredName) {
         }
     } catch (e) {}
     return path.join(parentDir, desiredName);
+}
+
+/**
+ * Resolves an existing client folder inside client_master using:
+ * 1. Exact/case-insensitive match on preferredFolderName (e.g. "100000-ACME INFRA")
+ * 2. Prefix match on "<clientId>-" (e.g. "100000-...")
+ * 3. Legacy exact match on "<clientId>" (e.g. "00001")
+ */
+function resolveExistingClientFolder(clientMasterRoot, clientShortId, preferredFolderName = '') {
+    const rawId = String(clientShortId || '').trim();
+    const idPrefix = rawId.includes('-') ? rawId.split('-')[0].trim() : rawId;
+    const desired = String(preferredFolderName || rawId || 'unknown_client').trim();
+    if (!clientMasterRoot || !desired) return path.join(clientMasterRoot || '', desired || '');
+    try {
+        if (fs.existsSync(clientMasterRoot)) {
+            const entries = fs.readdirSync(clientMasterRoot);
+            if (entries.includes(desired)) {
+                return path.join(clientMasterRoot, desired);
+            }
+            const lowerDesired = desired.toLowerCase();
+            const caseMatch = entries.find(e => e.toLowerCase().trim() === lowerDesired);
+            if (caseMatch) {
+                return path.join(clientMasterRoot, caseMatch);
+            }
+            if (idPrefix && idPrefix !== 'unknown_client') {
+                const lowerPrefix = (idPrefix + '-').toLowerCase();
+                const prefixMatch = entries.find(e => e.toLowerCase().startsWith(lowerPrefix));
+                if (prefixMatch) {
+                    return path.join(clientMasterRoot, prefixMatch);
+                }
+                const lowerId = idPrefix.toLowerCase();
+                const legacyMatch = entries.find(e => e.toLowerCase().trim() === lowerId);
+                if (legacyMatch) {
+                    return path.join(clientMasterRoot, legacyMatch);
+                }
+            }
+        }
+    } catch (e) {}
+    return path.join(clientMasterRoot, desired);
 }
 
 /**
@@ -84,8 +182,8 @@ function getSiteMasterPath(basePath, clientShortId, siteSubfolder, subCategory =
 
     const clientMasterRoot = path.join(basePath, 'client_master');
 
-    // Resolve client folder (case-insensitive)
-    const clientDir = resolveExistingFolder(clientMasterRoot, cleanClient);
+    // Resolve client folder (supports "<clientId>-<CAPITAL CLIENT NAME>" and legacy "<clientId>")
+    const clientDir = resolveExistingClientFolder(clientMasterRoot, cleanClient, cleanClient);
 
     // Resolve site folder using the smarter site resolver
     const siteMasterRoot = path.join(clientDir, 'site_master');
@@ -134,7 +232,13 @@ function resolveCaseInsensitiveFile(basePath, relativeUrl) {
 }
 
 module.exports = {
+    sanitizeClientFolderNamePart,
+    buildClientFolderName,
+    sanitizeSiteFolderNamePart,
+    buildSiteFolderName,
+    getClientIdRangeForName,
     resolveExistingFolder,
+    resolveExistingClientFolder,
     resolveExistingSiteFolder,
     getSiteMasterPath,
     resolveCaseInsensitiveFile

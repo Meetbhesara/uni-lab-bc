@@ -43,6 +43,8 @@ const QuotationSchema = new mongoose.Schema({
     nextFollowUp: { type: Date },      // Tracks current active next follow-up date
     pdfPath: { type: String },
     htmlContent: { type: String },
+    sentBy: { type: String, trim: true, default: '' },
+    sentById: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     // isLatest = true → active/current revision. false → superseded by a newer revision (R1, R2, etc.)
     isLatest: { type: Boolean, default: true },
     createdAt: { type: Date, default: Date.now }

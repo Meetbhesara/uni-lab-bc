@@ -1,4 +1,4 @@
-﻿
+
 const SiteMaster = require('../models/SiteMaster');
 const ClientMaster = require('../models/ClientMaster');
 const path = require('path');
@@ -19,6 +19,7 @@ const storeSiteMaster = async (req, res) => {
         }
 
         const clientShortId = clientData.clientId || '00000';
+        const clientFolderPreferred = clientData.folderName || clientShortId;
         const prefix = `${clientShortId}-`;
         const sitesWithPrefix = await SiteMaster.find({ siteId: { $regex: `^${prefix}` } });
 
@@ -33,12 +34,12 @@ const storeSiteMaster = async (req, res) => {
         }
         const generatedSiteId = `${clientShortId}-${String(nextSeq).padStart(4, '0')}`;
 
-        // ── NAS / Local folder creation ──────────────────────────────────────────
-        // Always build the site folder name as: siteId + "-" + sanitized siteName
-        // This is the canonical name stored on disk. When uploading files later,
-        // pathHelper.resolveExistingSiteFolder() finds it by siteId-prefix lookup
-        // so case-sensitivity and future name changes never cause duplicate folders.
-        const { resolveExistingFolder: _resolveClient, getSiteMasterPath: _getSitePath } = require('../utils/pathHelper');
+        // Resolve the client directory (prefers "<clientId>-<CAPITAL CLIENT NAME>", falls back to legacy "<clientId>")
+        const {
+            resolveExistingClientFolder: _resolveClientFolder,
+            resolveExistingSiteFolder: _resolveSiteFolder,
+            buildSiteFolderName
+        } = require('../utils/pathHelper');
 
         const useNas = process.env.USE_NAS === 'true';
         let rootBase = process.env.NAS_BASE_PATH || '/app/storage';
@@ -48,14 +49,13 @@ const storeSiteMaster = async (req, res) => {
             rootBase = path.isAbsolute(localBase) ? localBase : path.join(process.cwd(), localBase);
         }
 
-        // Site name: sanitize but keep original casing exactly as entered
-        const sanitizedSiteName = (siteName || 'unknown_site').trim().replace(/[<>:"\/\\|?*]+/g, '_');
-        const siteSubfolder = `${generatedSiteId}-${sanitizedSiteName}`;
-        const cId = clientShortId.toLowerCase();
+        // Store siteName in CAPITAL LETTERS and build canonical "<siteId>-<CAPITAL SITE NAME>" folder
+        const normalizedSiteName = String(siteName || '').trim().toUpperCase();
+        const siteSubfolder = buildSiteFolderName(generatedSiteId, normalizedSiteName);
 
-        // Resolve the client directory (case-insensitive lookup)
         const clientMasterRoot = path.join(rootBase, 'client_master');
-        const clientDir = _resolveClient(clientMasterRoot, cId);
+        const clientDir = _resolveClientFolder(clientMasterRoot, clientShortId, clientFolderPreferred);
+        const resolvedClientFolderName = path.basename(clientDir);
         const siteMasterRoot = path.join(clientDir, 'site_master');
 
         // Build site folder path — never create a duplicate:
@@ -93,7 +93,7 @@ const storeSiteMaster = async (req, res) => {
             flist.forEach(f => {
                 documents.push({
                     name: f.originalname,
-                    url: `/uploads/client_master/${clientShortId.toLowerCase()}/site_master/${siteSubfolder}/${subfolder ? subfolder + '/' : ''}${path.basename(f.path)}`,
+                    url: `/uploads/client_master/${resolvedClientFolderName}/site_master/${siteSubfolder}/${subfolder ? subfolder + '/' : ''}${path.basename(f.path)}`,
                     path: f.path
                 });
             });
@@ -115,7 +115,7 @@ const storeSiteMaster = async (req, res) => {
         const record = new SiteMaster({
             siteId: generatedSiteId,
             client: client || undefined,
-            siteName,
+            siteName: normalizedSiteName,
             workForAppley,
             ledgerItems: parsedLedgerItems,
             contactPhone,
@@ -228,8 +228,9 @@ const updateSiteMaster = async (req, res) => {
         const site = await SiteMaster.findById(id);
         if (!site) return res.status(404).json({ success: false, message: 'Site not found' });
 
+        const previousSiteName = site.siteName || '';
         if (client !== undefined && client !== '') site.client = client;
-        if (siteName !== undefined) site.siteName = siteName;
+        if (siteName !== undefined) site.siteName = String(siteName).trim().toUpperCase();
         if (workForAppley !== undefined) site.workForAppley = workForAppley;
         if (contactPhone !== undefined) site.contactPhone = contactPhone;
         if (siteAddress !== undefined) site.siteAddress = siteAddress;
@@ -250,19 +251,65 @@ const updateSiteMaster = async (req, res) => {
             } catch (e) { console.error('Parse error for contactPersons:', e); }
         }
 
-        if (files) {
-            const clientData = await ClientMaster.findById(site.client);
-            const clientShortId = (clientData && clientData.clientId) ? clientData.clientId.toLowerCase() : 'unknown_client';
-            const sanitizedSiteName = (site.siteName || 'unknown_site').trim().replace(/[<>:"\/\\|?*]+/g, '_');
-            const siteSubfolder = `${site.siteId}-${sanitizedSiteName}`;
+        const {
+            resolveExistingClientFolder: _resolveClientFolder,
+            resolveExistingSiteFolder: _resolveSiteFolder,
+            buildSiteFolderName
+        } = require('../utils/pathHelper');
+        const clientData = await ClientMaster.findById(site.client);
+        const clientShortId = clientData?.clientId || 'unknown_client';
+        const clientFolderKey = clientData?.folderName || clientShortId;
+        const useNas = process.env.USE_NAS === 'true';
+        let rootBase = process.env.NAS_BASE_PATH || '/app/storage';
+        if (useNas && !rootBase.startsWith('/')) rootBase = '/' + rootBase;
+        if (!useNas) {
+            const localBase = process.env.LOCAL_BASE_PATH || './uploads';
+            rootBase = path.isAbsolute(localBase) ? localBase : path.join(process.cwd(), localBase);
+        }
 
+        const clientDir = _resolveClientFolder(path.join(rootBase, 'client_master'), clientShortId, clientFolderKey);
+        const resolvedClientFolderName = path.basename(clientDir);
+        const siteMasterRoot = path.join(clientDir, 'site_master');
+        const oldSubfolderCandidate = buildSiteFolderName(site.siteId, previousSiteName);
+        const newSiteSubfolder = buildSiteFolderName(site.siteId, site.siteName);
+        const existingSiteDir = _resolveSiteFolder(siteMasterRoot, site.siteId, oldSubfolderCandidate);
+        const actualOldSubfolder = path.basename(existingSiteDir);
+        const targetSiteDir = path.join(siteMasterRoot, newSiteSubfolder);
+
+        if (actualOldSubfolder && actualOldSubfolder !== newSiteSubfolder && fs.existsSync(existingSiteDir)) {
+            if (fs.existsSync(targetSiteDir)) {
+                fs.readdirSync(existingSiteDir).forEach(entry => {
+                    const src = path.join(existingSiteDir, entry);
+                    const dest = path.join(targetSiteDir, entry);
+                    if (!fs.existsSync(dest)) fs.renameSync(src, dest);
+                });
+                fs.rmSync(existingSiteDir, { recursive: true, force: true });
+            } else {
+                fs.renameSync(existingSiteDir, targetSiteDir);
+            }
+
+            if (Array.isArray(site.documents)) {
+                site.documents.forEach(doc => {
+                    if (doc.url) {
+                        doc.url = doc.url.replace(`/site_master/${actualOldSubfolder}/`, `/site_master/${newSiteSubfolder}/`);
+                    }
+                    if (doc.path) {
+                        doc.path = doc.path
+                            .replace(`/site_master/${actualOldSubfolder}/`, `/site_master/${newSiteSubfolder}/`)
+                            .replace(`\\site_master\\${actualOldSubfolder}\\`, `\\site_master\\${newSiteSubfolder}\\`);
+                    }
+                });
+            }
+        }
+
+        if (files) {
             const processUpdateFiles = (fieldFiles, subfolder) => {
                 if (!fieldFiles) return;
                 const flist = Array.isArray(fieldFiles) ? fieldFiles : [fieldFiles];
                 flist.forEach(f => {
                     site.documents.push({
                         name: f.originalname,
-                        url: `/uploads/client_master/${clientShortId}/site_master/${siteSubfolder}/${subfolder ? subfolder + '/' : ''}${path.basename(f.path)}`,
+                        url: `/uploads/client_master/${resolvedClientFolderName}/site_master/${newSiteSubfolder}/${subfolder ? subfolder + '/' : ''}${path.basename(f.path)}`,
                         path: f.path
                     });
                 });
@@ -271,7 +318,7 @@ const updateSiteMaster = async (req, res) => {
             processUpdateFiles(files.docs, '');
             processUpdateFiles(files.photos, 'photos');
             processUpdateFiles(files.dailyReports, 'Daily_report');
-            processUpdateFiles(files.draftingWorks, 'drafting');
+            processUpdateFiles(files.draftingWorks, 'drawing');
             processUpdateFiles(files.data, 'data');
         }
 

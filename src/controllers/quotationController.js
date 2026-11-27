@@ -1,4 +1,4 @@
-﻿const Quotation = require('../models/Quotation');
+const Quotation = require('../models/Quotation');
 const Enquiry = require('../models/Enquiry');
 const Counter = require('../models/Counter');
 
@@ -31,6 +31,8 @@ const getNextRefNo = async () => {
 };
 
 const User = require('../models/User'); // Import User model
+
+const resolveSenderAdmin = require('../utils/resolveSenderAdmin');
 
 const createQuotation = async (req, res) => {
     try {
@@ -80,7 +82,11 @@ const createQuotation = async (req, res) => {
             ? new Date(nextFollowUp) 
             : new Date(Date.now() + (2 * 24 * 60 * 60 * 1000));
 
+        const { adminId: sentById, senderAdminName: sentBy } = await resolveSenderAdmin(req);
+
         const newQuotation = new Quotation({
+            sentBy,
+            ...(sentById ? { sentById } : {}),
             enquiry: enquiryId,
             refNo,
             partyName: partyName || '',
@@ -135,7 +141,8 @@ const getQuotations = async (req, res) => {
             filter.$or = [
                 { partyName: { $regex: search, $options: 'i' } },
                 { refNo:     { $regex: search, $options: 'i' } },
-                { mobile:    { $regex: search, $options: 'i' } }
+                { mobile:    { $regex: search, $options: 'i' } },
+                { sentBy:    { $regex: search, $options: 'i' } }
             ];
         }
 
@@ -143,6 +150,7 @@ const getQuotations = async (req, res) => {
             Quotation.find(filter)
                 .populate('enquiry')
                 .populate('items.product')
+                .populate('sentById', 'name contactPersonName email')
                 .sort({ createdAt: -1 })
                 .skip(skip)
                 .limit(limit)

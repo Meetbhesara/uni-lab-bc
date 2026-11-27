@@ -1,4 +1,4 @@
-const { getSiteMasterPath } = require('../utils/pathHelper');
+const { getSiteMasterPath, buildSiteFolderName } = require('../utils/pathHelper');
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
@@ -50,16 +50,15 @@ const storage = multer.diskStorage({
                     if (sched) {
                         if (!clientShortId) {
                             const clientData = await ClientMaster.findById(sched.client);
-                            if (clientData && clientData.clientId) {
-                                clientShortId = clientData.clientId;
+                            if (clientData) {
+                                clientShortId = clientData.folderName || clientData.clientId || '';
                             }
                         }
                         if (!siteSubfolder) {
                             const siteData = await SiteMaster.findById(sched.site);
                             if (siteData) {
                                 const siteIdPart = siteData.siteId || '0000';
-                                const siteNamePart = (siteData.siteName || 'unknown_site').trim().replace(/[<>:"/\\|?*]+/g, '_');
-                                siteSubfolder = `${siteIdPart}-${siteNamePart}`;
+                                siteSubfolder = buildSiteFolderName(siteIdPart, siteData.siteName);
                             }
                         }
                     }

@@ -50,7 +50,8 @@ const generateQuotationPDF = async (htmlContent, outputPath) => {
 router.post('/send-quotation', auth, async (req, res) => {
     try {
         const { logToFile } = require('../utils/whatsappService');
-        const adminId = req.user?.id;
+        const { adminId: resolvedAdminId, senderAdminName } = await resolveSenderAdmin(req);
+        const adminId = resolvedAdminId;
 
         console.log('\n--- [DEBUG] WhatsApp Quotation Request Received ---');
         logToFile('[DEBUG] WhatsApp Quotation Request Received', req.body);
@@ -60,10 +61,12 @@ router.post('/send-quotation', auth, async (req, res) => {
         let targetPhone = phone;
         let targetPdf = pdfUrl || pdfPath;
         let targetMessage = message;
+        let quotationDoc = null;
 
         if (quotationId) {
             console.log(`Looking up Quotation ID: ${quotationId}`);
             const quotation = await Quotation.findById(quotationId).populate('enquiry').populate('items.product');
+            quotationDoc = quotation;
             if (quotation && quotation.enquiry) {
                 console.log(`Quotation Found!`);
                 targetPhone = targetPhone || quotation.enquiry.phone;
@@ -128,12 +131,15 @@ router.post('/send-quotation', auth, async (req, res) => {
 
         // Auto-save User to MongoDB & Sync to Google Contacts (with deduplication)
         const cleanPhone = (targetPhone || '').replace(/\D/g, '');
-        let quotationDocEnquiry = null;
-        if (quotationId) {
+        let quotationDocEnquiry = quotationDoc?.enquiry || null;
+        if (quotationDoc && (whatsappSent || !quotationDoc.sentBy)) {
             try {
-                const qDoc = await Quotation.findById(quotationId).populate('enquiry');
-                if (qDoc && qDoc.enquiry) quotationDocEnquiry = qDoc.enquiry;
-            } catch (_) {}
+                quotationDoc.sentBy = senderAdminName;
+                if (resolvedAdminId) quotationDoc.sentById = resolvedAdminId;
+                await quotationDoc.save();
+            } catch (qSaveErr) {
+                console.warn('[Quotation sentBy Update]:', qSaveErr.message);
+            }
         }
 
         const clientName = (quotationDocEnquiry && (quotationDocEnquiry.contactPersonName || quotationDocEnquiry.Name || quotationDocEnquiry.companyName)) || req.body.clientName || 'Quotation Client';
@@ -182,6 +188,7 @@ router.post('/send-quotation', auth, async (req, res) => {
             clientName,
             companyName,
             phone: cleanPhone,
+            sentBy: senderAdminName,
             whatsappSent,
             whatsappError,
             googleContactResult: null
@@ -197,6 +204,7 @@ router.post('/send-quotation', auth, async (req, res) => {
 const User = require('../models/User');
 const Enquiry = require('../models/Enquiry');
 const Product = require('../models/Product');
+const resolveSenderAdmin = require('../utils/resolveSenderAdmin');
 
 // Helper to build rich, all-in-one product caption with specifications & direct link
 const buildRichProductCaption = async ({ prod, clientName, index = 0, total = 1 }) => {
@@ -217,6 +225,23 @@ const buildRichProductCaption = async ({ prod, clientName, index = 0, total = 1 
     const category = (fullProd.category || prod.category || '').trim();
     const targetId = fullProd._id || fullProd.id || prodId || '';
     const directLink = category ? `https://uecivil.com/products?category=${encodeURIComponent(category)}&highlight=${targetId}` : `https://uecivil.com/products?highlight=${targetId}`;
+
+    // Resolve selling price: explicit customPrice (can be cleared to '') -> higher selling price (End -> Start)
+    let resolvedPrice = null;
+    if (Object.prototype.hasOwnProperty.call(prod, 'customPrice')) {
+        const cp = String(prod.customPrice ?? '').trim();
+        if (cp !== '' && !Number.isNaN(Number(cp)) && Number(cp) > 0) {
+            resolvedPrice = Number(cp);
+        }
+    } else {
+        const endVal = fullProd.sellingPriceEnd ?? prod.sellingPriceEnd;
+        const startVal = fullProd.sellingPriceStart ?? prod.sellingPriceStart;
+        const endValid = endVal !== undefined && endVal !== null && String(endVal).trim() !== '' && !Number.isNaN(Number(endVal)) && Number(endVal) > 0;
+        const startValid = startVal !== undefined && startVal !== null && String(startVal).trim() !== '' && !Number.isNaN(Number(startVal)) && Number(startVal) > 0;
+        if (endValid && startValid) resolvedPrice = Math.max(Number(endVal), Number(startVal));
+        else if (endValid) resolvedPrice = Number(endVal);
+        else if (startValid) resolvedPrice = Number(startVal);
+    }
 
     // Format Specifications from fullProd.details
     let specsLines = [];
@@ -257,6 +282,7 @@ const buildRichProductCaption = async ({ prod, clientName, index = 0, total = 1 
 
     const caption = `${greeting}🔬 *${name.toUpperCase()}*\n` +
                     (category ? `📦 *Category:* ${category}\n` : '') +
+                    (resolvedPrice !== null ? `💰 *Price:* ₹${resolvedPrice.toLocaleString('en-IN')}\n` : '') +
                     specsText +
                     descText +
                     `\n🔗 *View & Inquire on Website:*\n${directLink}\n\n` +
@@ -514,11 +540,16 @@ router.post('/send-multiple-products', auth, async (req, res) => {
         // 3. Create the WhatsApp log entry in DB
         let enquiry = null;
         try {
-            const enquiryProducts = Array.isArray(products) ? products.map(p => ({
-                productId: p._id || p.id,
-                quantity: 1,
-                price: p.price || 0
-            })) : [];
+            const { adminId: resolvedAdminId, senderAdminName } = await resolveSenderAdmin(req);
+            const enquiryProducts = Array.isArray(products) ? products.map(p => {
+                const cp = String(p.customPrice ?? '').trim();
+                const parsedCustom = cp !== '' && !Number.isNaN(Number(cp)) ? Number(cp) : null;
+                return {
+                    productId: p._id || p.id,
+                    quantity: 1,
+                    price: parsedCustom !== null ? parsedCustom : (Number(p.price) || 0)
+                };
+            }) : [];
 
             const defaultFollowUp = new Date();
             defaultFollowUp.setDate(defaultFollowUp.getDate() + 2);
@@ -538,7 +569,9 @@ router.post('/send-multiple-products', auth, async (req, res) => {
                 firstFollowUpDate: defaultFollowUp,
                 nextFollowUp: defaultFollowUp,
                 whatsappStatus: whatsappSent ? 'sent' : 'failed',
-                whatsappSentAt: whatsappSent ? new Date() : null
+                whatsappSentAt: whatsappSent ? new Date() : null,
+                sentBy: senderAdminName,
+                sentById: resolvedAdminId || null
             });
             await enquiry.save();
         } catch (enqDbErr) {
@@ -761,6 +794,7 @@ router.post('/send-catalog', auth, checkPermission('whatsappLogs', 'write'), asy
 
         // 3. Create Enquiry log
         try {
+            const { adminId: resolvedAdminId, senderAdminName } = await resolveSenderAdmin(req);
             const enquiry = new Enquiry({
                 Name: companyName || contactPersonName || 'Catalog Client',
                 companyName: companyName || '',
@@ -771,6 +805,8 @@ router.post('/send-catalog', auth, checkPermission('whatsappLogs', 'write'), asy
                 type: 'whatsapp',
                 status: 'Pending',
                 isSeen: true,
+                sentBy: senderAdminName,
+                sentById: resolvedAdminId || null,
                 notes: `Catalog Share: ${titlesToSend.join(', ') || 'Product Catalog'}`
             });
             await enquiry.save();
@@ -1003,17 +1039,7 @@ router.post('/send-company-docs', auth, checkPermission('docWhatsapp', 'write'),
             let enquiry = null;
             try {
                 // Determine who sent it
-                let senderAdminName = req.body.sentByName || '';
-                if (!senderAdminName && adminId) {
-                    try {
-                        const adminUser = await User.findById(adminId);
-                        if (adminUser) senderAdminName = adminUser.name || adminUser.contactPersonName || adminUser.email;
-                    } catch (_) {}
-                }
-                if (!senderAdminName && req.user) {
-                    senderAdminName = req.user.name || req.user.email;
-                }
-                if (!senderAdminName) senderAdminName = 'Admin';
+                const { adminId: resolvedAdminId, senderAdminName } = await resolveSenderAdmin(req);
 
                 enquiry = new Enquiry({
                     Name: clientName,
@@ -1032,7 +1058,7 @@ router.post('/send-company-docs', auth, checkPermission('docWhatsapp', 'write'),
                     whatsappSentAt: new Date(),
                     senderCompanyName: senderCompanyName || '',
                     sentBy: senderAdminName,
-                    sentById: adminId || null,
+                    sentById: resolvedAdminId || null,
                     notes: `Company Docs Shared: ${titlesToSend.join(', ')}`,
                     sentDocs: filesToSend.map((url, i) => ({
                         name: titlesToSend[i] || 'Document',

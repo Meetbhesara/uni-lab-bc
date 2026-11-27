@@ -46,6 +46,8 @@ const EmployeeMasterSchema = new mongoose.Schema({
             incrementAmount: { type: Number, default: 0 },
             percentage: { type: Number, default: 0 },
             remarks: { type: String, default: '' },
+            status: { type: String, enum: ['Applied', 'Scheduled'], default: 'Applied' },
+            appliedAt: { type: Date },
             createdAt: { type: Date, default: Date.now }
         }
     ],
