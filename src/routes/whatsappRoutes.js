@@ -5,6 +5,7 @@ const { sendWhatsapp, sendWhatsappMedia, getStatus, initialize, disconnect } = r
 const auth = require('../middlewares/auth');
 const checkPermission = require('../middlewares/checkPermission');
 const { addToGoogleContacts, isValidRealEmail } = require('../utils/googleContacts');
+const { getAutoWhatsappSettings, updateAutoWhatsappSettings } = require('../utils/autoWhatsappSettings');
 
 // WhatsApp Session Management Routes
 router.get('/status', auth, (req, res) => {
@@ -30,6 +31,31 @@ router.post('/disconnect', auth, async (req, res) => {
     if (!sessionId) sessionId = `admin_${req.user.id}`;
     await disconnect(sessionId);
     res.json({ success: true, msg: `Disconnected session ${sessionId}` });
+});
+
+// Automatic WhatsApp Notification Settings Routes
+router.get('/auto-settings', auth, async (req, res) => {
+    try {
+        const settings = await getAutoWhatsappSettings();
+        res.json({ success: true, settings });
+    } catch (err) {
+        console.error('[WhatsApp Auto Settings GET]:', err.message);
+        res.status(500).json({ success: false, error: 'Failed to load automatic WhatsApp settings.' });
+    }
+});
+
+router.put('/auto-settings', auth, async (req, res) => {
+    try {
+        const currentUser = await User.findById(req.user?.id).select('isAdmin isSuperAdmin').lean();
+        if (!currentUser || (!currentUser.isAdmin && !currentUser.isSuperAdmin)) {
+            return res.status(403).json({ success: false, error: 'Access denied: Only admins can update automatic WhatsApp settings.' });
+        }
+        const settings = await updateAutoWhatsappSettings(req.body || {});
+        res.json({ success: true, settings, msg: 'Automatic WhatsApp settings updated.' });
+    } catch (err) {
+        console.error('[WhatsApp Auto Settings PUT]:', err.message);
+        res.status(500).json({ success: false, error: 'Failed to update automatic WhatsApp settings.' });
+    }
 });
 
 const Quotation = require('../models/Quotation');

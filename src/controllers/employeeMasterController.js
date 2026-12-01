@@ -5,6 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const { sendWhatsapp } = require('../utils/whatsappService');
 const { broadcast } = require('../utils/sseManager');
+const { isAutoWhatsappEnabled } = require('../utils/autoWhatsappSettings');
 
 const getTodayIST = () => {
     const istDate = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
@@ -90,6 +91,10 @@ const normalizeSalaryDateInput = (val) => {
 
 const sendEmployeeDetailsNotification = async (employee, isNew = true, adminId = null) => {
     try {
+        if (!(await isAutoWhatsappEnabled('employeeMaster'))) {
+            console.log('[WhatsApp] Automatic Employee Master notifications disabled in settings. Skipping.');
+            return;
+        }
         if (!employee.phone) {
             console.log('Employee has no phone number, skipping WhatsApp notification.');
             return;
@@ -131,6 +136,10 @@ const sendEmployeeDetailsNotification = async (employee, isNew = true, adminId =
 
 const sendEmployeeDeactivationNotification = async (employee, adminId = null) => {
     try {
+        if (!(await isAutoWhatsappEnabled('employeeMaster'))) {
+            console.log('[WhatsApp] Automatic Employee Master deactivation notification disabled in settings. Skipping.');
+            return;
+        }
         if (!employee.phone) {
             console.log('Employee has no phone number, skipping WhatsApp deactivation notification.');
             return;

@@ -4,6 +4,7 @@ const EmployeeMaster = require('../models/EmployeeMaster');
 const EmployeeLedger = require('../models/EmployeeLedger');
 const { sendWhatsapp } = require('../utils/whatsappService');
 const { broadcast } = require('../utils/sseManager');
+const { isAutoWhatsappEnabled } = require('../utils/autoWhatsappSettings');
 
 exports.adminAddExpense = async (req, res) => {
     const session = await mongoose.startSession();
@@ -531,8 +532,12 @@ exports.adminAddExpense = async (req, res) => {
                     (expenseLines ? `*Expense Breakdown:*\n${expenseLines}\n` : '') +
                     `*Total Expense:* *₹${Number(totalExpense).toLocaleString('en-IN')}*`;
 
-                await sendWhatsapp(empDoc.phone, msg, req.user?.id);
-                whatsappSent = true;
+                if (await isAutoWhatsappEnabled('employeeExpense')) {
+                    await sendWhatsapp(empDoc.phone, msg, req.user?.id);
+                    whatsappSent = true;
+                } else {
+                    whatsappError = 'Automatic Expense WhatsApp notifications are disabled in WhatsApp settings.';
+                }
             }
         } catch (wpErr) {
             console.error('[DailyExpense] WhatsApp notification failed:', wpErr.message);
@@ -973,8 +978,12 @@ exports.addExpense = async (req, res) => {
                     `*Total Expense:* *₹${Number(totalExpense).toLocaleString('en-IN')}*\n` +
                     `*Remaining Balance:* ₹${Number(employee.totalAmount).toLocaleString('en-IN')}`;
 
-                await sendWhatsapp(employee.phone, msg);
-                whatsappSent = true;
+                if (await isAutoWhatsappEnabled('employeeExpense')) {
+                    await sendWhatsapp(employee.phone, msg);
+                    whatsappSent = true;
+                } else {
+                    whatsappError = 'Automatic Expense WhatsApp notifications are disabled in WhatsApp settings.';
+                }
             }
         } catch (wpErr) {
             console.error('[DailyExpense Employee Portal] WhatsApp notification failed:', wpErr.message);

@@ -12,6 +12,7 @@ const cron = require('node-cron');
 const Quotation = require('../models/Quotation');
 const User = require('../models/User');
 const { sendWhatsapp } = require('../utils/whatsappService');
+const { isAutoWhatsappEnabled } = require('../utils/autoWhatsappSettings');
 
 // Random delay helper: waits between minMs and maxMs milliseconds
 const randomDelay = (minMs = 5000, maxMs = 8000) => {
@@ -27,6 +28,10 @@ const fmtDate = (d) => {
 
 const sendBulkOverdueReminders = async () => {
     try {
+        if (!(await isAutoWhatsappEnabled('followUpCron'))) {
+            console.log('[FollowUpCron] ⏸️ Automatic WhatsApp (followUpCron) disabled in settings. Skipping bulk overdue reminders.');
+            return;
+        }
         console.log('[FollowUpCron] 🕘 Running daily bulk overdue check...');
         const todayStart = new Date();
         todayStart.setHours(0, 0, 0, 0);
@@ -170,6 +175,10 @@ const sendFollowUpReminders = async () => {
         }
 
         // ─── 1. BUILD DATE BOUNDARY (EXACTLY TODAY) ─────────────────────
+        if (!(await isAutoWhatsappEnabled('followUpCron'))) {
+            console.log('[FollowUpCron] ⏸️ Automatic WhatsApp (followUpCron) disabled in settings. Skipping daily follow-up reminders.');
+            return;
+        }
         const todayStart = new Date();
         todayStart.setHours(0, 0, 0, 0);
 

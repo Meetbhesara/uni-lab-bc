@@ -68,6 +68,7 @@ app.use('/api/employee-transfer', employeeTransferRoutes);
 app.use('/api/money-transfer-account', moneyTransferAccountRoutes);
 app.use('/api/employee-ledger', employeeLedgerRoutes);
 app.use('/api/drafts', draftingWorkRoutes);
+app.use('/api/daily-schedule', require('./routes/dailyScheduleRoutes'));
 app.use('/api/events', sseRoutes);
 app.use('/api/admin/health', healthRoutes);
 app.use('/api/catalogs', require('./routes/catalogRoutes'));

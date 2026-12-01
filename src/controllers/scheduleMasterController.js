@@ -7,6 +7,7 @@ const mongoose = require('mongoose');
 const path = require('path');
 const { broadcast } = require('../utils/sseManager');
 const { sendWhatsapp } = require('../utils/whatsappService');
+const { isAutoWhatsappEnabled } = require('../utils/autoWhatsappSettings');
 
 const getIstDateRange = (dateInput) => {
     const d = new Date(dateInput);
@@ -152,7 +153,11 @@ const createSchedule = async (req, res) => {
         let whatsappErrors = [];
 
         // Send WhatsApp Assignment on creation if operative/helpers assigned
-        if (populated && populated.operative && populated.operative.phone) {
+        const autoWaEnabled = await isAutoWhatsappEnabled('scheduleMaster');
+        if (!autoWaEnabled && (populated?.operative?.phone || (populated?.helpers && populated.helpers.some(h => h.phone)))) {
+            whatsappErrors.push('Automatic Schedule WhatsApp notifications are disabled in WhatsApp settings.');
+        }
+        if (autoWaEnabled && populated && populated.operative && populated.operative.phone) {
             try {
                 const siteName = populated.site?.siteName || 'N/A';
                 const rawLocation = populated.site?.siteLocation || '';
@@ -199,7 +204,7 @@ const createSchedule = async (req, res) => {
             }
         }
 
-        if (populated && populated.helpers && populated.helpers.length > 0) {
+        if (autoWaEnabled && populated && populated.helpers && populated.helpers.length > 0) {
             const siteName = populated.site?.siteName || 'N/A';
             const rawLocation = populated.site?.siteLocation || '';
             let location = populated.site?.siteAddress || 'N/A';
@@ -247,7 +252,8 @@ const createSchedule = async (req, res) => {
             whatsappSent,
             whatsappSentCount,
             whatsappFailedCount,
-            whatsappErrors
+            whatsappErrors,
+            whatsappDisabled: !autoWaEnabled
         });
     } catch (error) {
         console.error('Error in createSchedule:', error);
@@ -570,12 +576,13 @@ const updateSchedule = async (req, res) => {
         }
 
         // WhatsApp Assignment Notifications
+        const autoWaEnabled = await isAutoWhatsappEnabled('scheduleMaster');
         let whatsappSentCount = 0;
         let whatsappFailedCount = 0;
         let whatsappErrors = [];
         
         // 1. Send Cancellation to Old Operative (if changed)
-        if (cancelledOperative && cancelledOperative.phone) {
+        if (autoWaEnabled && cancelledOperative && cancelledOperative.phone) {
             try {
                 let cancelMsg = `*Schedule Cancelled*\n\n`;
                 cancelMsg += `Sorry ${cancelledOperative.name},\n`;
@@ -588,7 +595,7 @@ const updateSchedule = async (req, res) => {
         }
 
         // 1.5 Send Cancellation to Removed Helpers
-        if (cancelledHelpers && cancelledHelpers.length > 0) {
+        if (autoWaEnabled && cancelledHelpers && cancelledHelpers.length > 0) {
             for (const helper of cancelledHelpers) {
                 try {
                     let cancelMsg = `*Schedule Cancelled (Helper)*\n\n`;
@@ -603,7 +610,7 @@ const updateSchedule = async (req, res) => {
         }
 
         // 2. Send New Assignment to Current Operative
-        if ('operative' in updates && schedule.operative && schedule.operative.phone) {
+        if (autoWaEnabled && 'operative' in updates && schedule.operative && schedule.operative.phone) {
             try {
                 const siteName = schedule.site?.siteName || 'N/A';
                 const rawLocation = schedule.site?.siteLocation || '';
@@ -651,7 +658,7 @@ if (rawLocation && rawLocation.includes(',')) {
         }
 
         // 3. Send Assignment Notification to each Helper
-        if ('helpers' in updates && schedule.helpers && schedule.helpers.length > 0) {
+        if (autoWaEnabled && 'helpers' in updates && schedule.helpers && schedule.helpers.length > 0) {
             const siteName   = schedule.site?.siteName    || 'N/A';
             const rawLocation = schedule.site?.siteLocation || '';
 let location = schedule.site?.siteAddress || 'N/A';
@@ -699,7 +706,8 @@ if (rawLocation && rawLocation.includes(',')) {
             whatsappSent,
             whatsappSentCount,
             whatsappFailedCount,
-            whatsappErrors
+            whatsappErrors,
+            whatsappDisabled: !autoWaEnabled
         });
     } catch (error) {
         console.error('Error in updateSchedule:', error);

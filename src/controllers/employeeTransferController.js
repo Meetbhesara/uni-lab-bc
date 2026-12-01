@@ -4,6 +4,7 @@ const EmployeeLedger = require('../models/EmployeeLedger');
 const EmployeeMaster = require('../models/EmployeeMaster');
 const MoneyTransferAccount = require('../models/MoneyTransferAccount');
 const { sendWhatsapp } = require('../utils/whatsappService');
+const { isAutoWhatsappEnabled } = require('../utils/autoWhatsappSettings');
 
 // Helper: pause between bulk messages to avoid WhatsApp rate-limiting
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -98,7 +99,11 @@ exports.createTransfer = async (req, res) => {
                     `*Amount:* *₹${Number(amount).toLocaleString('en-IN')}*\n` +
                     `*Date:* ${formattedDate}`;
 
-                await sendWhatsapp(takerDoc.phone, msg, req.user?.id);
+                if (await isAutoWhatsappEnabled('employeeTransfer')) {
+                    await sendWhatsapp(takerDoc.phone, msg, req.user?.id);
+                } else {
+                    console.log('[Transfer] Automatic Transfer WhatsApp disabled in settings. Skipping.');
+                }
             }
         } catch (wpErr) {
             console.error('[Transfer] WhatsApp notification failed (non-critical):', wpErr.message);
@@ -171,6 +176,7 @@ exports.bulkCreateTransfers = async (req, res) => {
         session.endSession();
 
         // ── WhatsApp Notifications (sent after commit, one-by-one with delay) ──
+        if (await isAutoWhatsappEnabled('employeeTransfer'))
         try {
             for (const item of transfers) {
                 const { giver, taker, amount, date, notes } = item;
