@@ -10,6 +10,16 @@ const EmployeeMasterSchema = new mongoose.Schema({
         trim: true,
         required: true
     },
+    folderName: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    storagePath: {
+        type: String,
+        trim: true,
+        default: ''
+    },
     salary: {
         type: Number,
         default: 0

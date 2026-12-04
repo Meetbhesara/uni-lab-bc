@@ -23,84 +23,134 @@ const {
     getAttendanceDetail 
 } = require('../controllers/employeeMasterController');
 
+const {
+    buildEmployeeFolderName,
+    resolveExistingEmployeeFolder
+} = require('../utils/pathHelper');
+
+const getEmployeeMasterRoot = () => {
+    const useNas = process.env.USE_NAS === 'true';
+    let nasBase = process.env.NAS_BASE_PATH || '/app/storage';
+    if (useNas && !nasBase.startsWith('/')) nasBase = '/' + nasBase;
+    const localBase = process.env.LOCAL_BASE_PATH || './uploads';
+    const absoluteLocalBase = path.isAbsolute(localBase) ? localBase : path.join(process.cwd(), localBase);
+    return useNas
+        ? path.join(nasBase, 'employee_master')
+        : path.join(absoluteLocalBase, 'employee_master');
+};
+
 // Dynamic Storage Configuration
 const storage = multer.diskStorage({
-    destination: (req, file, cb) => {
-        const useNas = process.env.USE_NAS;
-        let nasBase = process.env.NAS_BASE_PATH || '/app/storage';
-        if (useNas === 'true' && !nasBase.startsWith('/')) nasBase = '/' + nasBase;
-        const localBase = process.env.LOCAL_BASE_PATH || './uploads';
+    destination: async (req, file, cb) => {
+        try {
+            const employeeMasterRoot = getEmployeeMasterRoot();
+            let empIdVal = (req.body.empId || '').trim();
+            let empNameVal = (req.body.name || '').trim();
+            let existingFolder = '';
 
-        const namePart = (req.body.name || 'unknown').trim().replace(/[^a-z0-9]/gi, '_').toLowerCase();
-        const idPart = (req.body.empId || 'unknown').trim().replace(/[^a-z0-9]/gi, '_').toLowerCase();
-        const folderName = idPart;
+            // Resolve from DB on update / slip / joining-letter routes (handles Multer field ordering too)
+            if (req.params && req.params.id && (!empIdVal || !empNameVal)) {
+                try {
+                    const EmployeeMaster = require('../models/EmployeeMaster');
+                    const existing = await EmployeeMaster.findById(req.params.id).lean();
+                    if (existing) {
+                        if (!empIdVal) empIdVal = existing.empId || '';
+                        if (!empNameVal) empNameVal = existing.name || '';
+                        if (existing.folderName) existingFolder = existing.folderName;
+                    }
+                } catch (e) {}
+            }
 
-        let targetDir;
-        if (useNas === 'true') {
-            targetDir = path.join(nasBase, 'employee_master', folderName);
-            console.log('NAS MODE: targetDir is', targetDir);
-        } else {
-            const absoluteLocalBase = path.isAbsolute(localBase) ? localBase : path.join(process.cwd(), localBase);
-            targetDir = path.join(absoluteLocalBase, 'employee_master', folderName);
-            console.log('LOCAL MODE: targetDir is', targetDir);
+            let targetDir;
+            if (empIdVal && empNameVal) {
+                const desiredFolder = buildEmployeeFolderName(empIdVal, empNameVal);
+                targetDir = resolveExistingEmployeeFolder(employeeMasterRoot, empIdVal, existingFolder || desiredFolder);
+            } else if (empIdVal) {
+                targetDir = resolveExistingEmployeeFolder(employeeMasterRoot, empIdVal, existingFolder || empIdVal);
+            } else {
+                targetDir = path.join(employeeMasterRoot, 'unknown');
+            }
+
+            if (!fs.existsSync(targetDir)) {
+                fs.mkdirSync(targetDir, { recursive: true });
+            }
+            cb(null, targetDir);
+        } catch (err) {
+            cb(err);
         }
-
-        if (!fs.existsSync(targetDir)) {
-            console.log('Creating directory:', targetDir);
-            fs.mkdirSync(targetDir, { recursive: true });
-        }
-        cb(null, targetDir);
     },
     filename: (req, file, cb) => {
         const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-        cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname));
+        cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname || ''));
     }
 });
 
-const upload = multer({ 
+const upload = multer({
     storage,
-    limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit
+    // Allow any file size & large multipart fields for Employee Master documents
+    limits: {
+        fileSize: Infinity,
+        fieldSize: Infinity
+    },
     fileFilter: (req, file, cb) => {
-        const allowedTypes = /jpeg|jpg|png|pdf/;
-        const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
-        const mimetype = allowedTypes.test(file.mimetype);
-        if (extname && mimetype) return cb(null, true);
-        cb(new Error('Only images and PDFs are allowed'));
+        const ext = path.extname(file.originalname || '').toLowerCase();
+        const blockedExt = /\.(exe|bat|cmd|sh|msi|dll|php|phtml|jsp|asp|aspx)$/i;
+        if (blockedExt.test(ext)) {
+            return cb(new Error('Executable files are not allowed'));
+        }
+        const allowedExt = /\.(jpeg|jpg|png|gif|webp|bmp|heic|heif|tif|tiff|pdf|doc|docx|xls|xlsx|csv|txt)$/i;
+        const mime = (file.mimetype || '').toLowerCase();
+        if (
+            allowedExt.test(ext) ||
+            mime.startsWith('image/') ||
+            mime === 'application/pdf' ||
+            mime.includes('word') ||
+            mime.includes('excel') ||
+            mime.includes('spreadsheet') ||
+            mime === 'text/plain' ||
+            mime === 'text/csv' ||
+            mime === 'application/octet-stream'
+        ) {
+            return cb(null, true);
+        }
+        cb(new Error('Unsupported file format. Please upload images, PDF, or Office documents.'));
     }
 });
+
+const withUpload = (middleware) => (req, res, next) => {
+    middleware(req, res, (err) => {
+        if (err) {
+            console.error('[EmployeeMaster Upload Error]:', err);
+            return res.status(400).json({
+                success: false,
+                message: err.message || 'File upload failed'
+            });
+        }
+        next();
+    });
+};
+
+const employeeDocsFields = upload.fields([
+    { name: 'photo', maxCount: 1 },
+    { name: 'aadharCard', maxCount: 1 },
+    { name: 'panCard', maxCount: 1 },
+    { name: 'voterId', maxCount: 1 },
+    { name: 'drivingLicense', maxCount: 1 },
+    { name: 'bankDocuments', maxCount: 20 },
+    { name: 'resume', maxCount: 10 },
+    { name: 'joiningLetter', maxCount: 10 },
+    { name: 'salarySlips', maxCount: 50 },
+    { name: 'insuranceDocs', maxCount: 20 },
+    { name: 'mediclaimDocs', maxCount: 20 },
+    { name: 'companyItemDocs', maxCount: 20 }
+]);
 
 router.get('/next-id', auth, checkPermission('employeeMaster_form', 'read'), getNextEmpId);
 router.get('/:id', auth, checkPermission('employeeMaster_view', 'read'), getEmployeeById);
 
-router.post('/', auth, checkPermission('employeeMaster_form', 'write'), upload.fields([
-    { name: 'photo', maxCount: 1 },
-    { name: 'aadharCard', maxCount: 1 },
-    { name: 'panCard', maxCount: 1 },
-    { name: 'voterId', maxCount: 1 },
-    { name: 'drivingLicense', maxCount: 1 },
-    { name: 'bankDocuments', maxCount: 10 },
-    { name: 'resume', maxCount: 5 },
-    { name: 'joiningLetter', maxCount: 5 },
-    { name: 'salarySlips', maxCount: 20 },
-    { name: 'insuranceDocs', maxCount: 10 },
-    { name: 'mediclaimDocs', maxCount: 10 },
-    { name: 'companyItemDocs', maxCount: 10 }
-]), storeEmployeeMaster);
+router.post('/', auth, checkPermission('employeeMaster_form', 'write'), withUpload(employeeDocsFields), storeEmployeeMaster);
 
-router.put('/:id', auth, checkPermission('employeeMaster_form', 'write'), upload.fields([
-    { name: 'photo', maxCount: 1 },
-    { name: 'aadharCard', maxCount: 1 },
-    { name: 'panCard', maxCount: 1 },
-    { name: 'voterId', maxCount: 1 },
-    { name: 'drivingLicense', maxCount: 1 },
-    { name: 'bankDocuments', maxCount: 10 },
-    { name: 'resume', maxCount: 5 },
-    { name: 'joiningLetter', maxCount: 5 },
-    { name: 'salarySlips', maxCount: 20 },
-    { name: 'insuranceDocs', maxCount: 10 },
-    { name: 'mediclaimDocs', maxCount: 10 },
-    { name: 'companyItemDocs', maxCount: 10 }
-]), updateEmployeeMaster);
+router.put('/:id', auth, checkPermission('employeeMaster_form', 'write'), withUpload(employeeDocsFields), updateEmployeeMaster);
 
 router.get('/', auth, checkPermission('employeeMaster_view', 'read'), getEmployees);
 router.delete('/:id', auth, checkPermission('employeeMaster_view', 'write'), deleteEmployeeMaster);
@@ -111,7 +161,7 @@ router.put('/:id/monthly-payment', auth, checkPermission('employeeMaster_payment
 router.put('/:id/salary-increment', auth, checkPermission('employeeMaster_payment', 'write'), addSalaryIncrement);
 router.delete('/:id/salary-increment/:historyId', auth, checkPermission('employeeMaster_payment', 'write'), cancelScheduledIncrement);
 router.put('/:id/salary-date', auth, checkPermission('employeeMaster_payment', 'write'), updateSalaryDate);
-router.post('/:id/salary-slips', auth, checkPermission('employeeMaster_payment', 'write'), upload.array('salarySlips', 10), uploadSalarySlips);
-router.post('/:id/joining-letter', auth, checkPermission('employeeMaster_form', 'write'), upload.single('joiningLetter'), uploadJoiningLetter);
+router.post('/:id/salary-slips', auth, checkPermission('employeeMaster_payment', 'write'), withUpload(upload.array('salarySlips', 20)), uploadSalarySlips);
+router.post('/:id/joining-letter', auth, checkPermission('employeeMaster_form', 'write'), withUpload(upload.single('joiningLetter')), uploadJoiningLetter);
 
 module.exports = router;

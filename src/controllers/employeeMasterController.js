@@ -6,6 +6,165 @@ const fs = require('fs');
 const { sendWhatsapp } = require('../utils/whatsappService');
 const { broadcast } = require('../utils/sseManager');
 const { isAutoWhatsappEnabled } = require('../utils/autoWhatsappSettings');
+const {
+    buildEmployeeFolderName,
+    resolveExistingEmployeeFolder
+} = require('../utils/pathHelper');
+
+const getEmployeeMasterStorageRoot = () => {
+    const useNas = process.env.USE_NAS === 'true';
+    let nasBase = process.env.NAS_BASE_PATH || '/app/storage';
+    if (useNas && !nasBase.startsWith('/')) nasBase = '/' + nasBase;
+    const localBase = process.env.LOCAL_BASE_PATH || './uploads';
+    const absoluteLocalBase = path.isAbsolute(localBase) ? localBase : path.join(process.cwd(), localBase);
+    return useNas ? path.join(nasBase, 'employee_master') : path.join(absoluteLocalBase, 'employee_master');
+};
+
+const moveFileIntoFolder = (fileObj, targetDir) => {
+    if (!fileObj || !fileObj.path) return fileObj?.path || '';
+    if (!fs.existsSync(targetDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+    }
+    const currentDir = path.dirname(fileObj.path);
+    const fileName = path.basename(fileObj.path);
+    const destPath = path.join(targetDir, fileName);
+
+    if (path.resolve(currentDir) !== path.resolve(targetDir) && fs.existsSync(fileObj.path)) {
+        try {
+            fs.renameSync(fileObj.path, destPath);
+        } catch (err) {
+            if (err.code === 'EXDEV') {
+                fs.copyFileSync(fileObj.path, destPath);
+                fs.unlinkSync(fileObj.path);
+            } else {
+                throw err;
+            }
+        }
+        try {
+            if (fs.existsSync(currentDir) && fs.readdirSync(currentDir).length === 0) {
+                fs.rmdirSync(currentDir);
+            }
+        } catch (e) {}
+        return destPath;
+    }
+    return fileObj.path;
+};
+
+const renameEmployeeFolderSafely = (oldDir, newDir) => {
+    if (!oldDir || !newDir || !fs.existsSync(oldDir)) return;
+    const resolvedOld = path.resolve(oldDir);
+    const resolvedNew = path.resolve(newDir);
+    if (resolvedOld === resolvedNew) return;
+
+    // Two-step rename for case-only changes on Windows/case-insensitive volumes
+    if (resolvedOld.toLowerCase() === resolvedNew.toLowerCase()) {
+        const tempDir = `${newDir}__tmp_${Date.now()}`;
+        fs.renameSync(oldDir, tempDir);
+        fs.renameSync(tempDir, newDir);
+        return;
+    }
+
+    if (fs.existsSync(newDir)) {
+        fs.readdirSync(oldDir).forEach(file => {
+            const src = path.join(oldDir, file);
+            const dest = path.join(newDir, file);
+            if (!fs.existsSync(dest)) {
+                try {
+                    fs.renameSync(src, dest);
+                } catch (err) {
+                    if (err.code === 'EXDEV') {
+                        fs.copyFileSync(src, dest);
+                        fs.unlinkSync(src);
+                    } else {
+                        throw err;
+                    }
+                }
+            }
+        });
+        try {
+            if (fs.readdirSync(oldDir).length === 0) fs.rmdirSync(oldDir);
+        } catch (e) {}
+    } else {
+        try {
+            fs.renameSync(oldDir, newDir);
+        } catch (err) {
+            if (err.code === 'EXDEV') {
+                fs.mkdirSync(newDir, { recursive: true });
+                fs.readdirSync(oldDir).forEach(file => {
+                    const src = path.join(oldDir, file);
+                    const dest = path.join(newDir, file);
+                    fs.copyFileSync(src, dest);
+                    fs.unlinkSync(src);
+                });
+                fs.rmSync(oldDir, { recursive: true, force: true });
+            } else {
+                throw err;
+            }
+        }
+    }
+};
+
+const rewriteEmployeeDocUrlPath = (fileObj, newFolderName, newDir) => {
+    if (!fileObj) return null;
+    if (fileObj.url && fileObj.url.includes('/employee_master/')) {
+        fileObj.url = fileObj.url.replace(/\/employee_master\/[^/]+\//, `/employee_master/${newFolderName}/`);
+    }
+    if (fileObj.path) {
+        const baseName = path.basename(fileObj.path);
+        if (newDir && fs.existsSync(path.join(newDir, baseName))) {
+            fileObj.path = path.join(newDir, baseName);
+        } else if (fileObj.path.includes('employee_master')) {
+            fileObj.path = fileObj.path
+                .replace(/\/employee_master\/[^/]+\//, `/employee_master/${newFolderName}/`)
+                .replace(/\\employee_master\\[^\\]+\\/, `\\employee_master\\${newFolderName}\\`);
+        }
+    }
+    return fileObj;
+};
+
+const syncEmployeeFolder = (employeeDoc, targetName) => {
+    const activeRoot = getEmployeeMasterStorageRoot();
+    const folderName = buildEmployeeFolderName(employeeDoc.empId, targetName !== undefined ? targetName : employeeDoc.name);
+    const existingResolvedDir = resolveExistingEmployeeFolder(
+        activeRoot,
+        employeeDoc.empId,
+        employeeDoc.folderName || employeeDoc.empId
+    );
+    const oldFolderName = fs.existsSync(existingResolvedDir)
+        ? path.basename(existingResolvedDir)
+        : (employeeDoc.folderName || employeeDoc.empId);
+    const targetDir = path.join(activeRoot, folderName);
+
+    if (oldFolderName !== folderName && fs.existsSync(existingResolvedDir)) {
+        renameEmployeeFolderSafely(existingResolvedDir, targetDir);
+    } else if (!fs.existsSync(targetDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+    }
+
+    employeeDoc.folderName = folderName;
+    employeeDoc.storagePath = `/uploads/employee_master/${folderName}`;
+    return { folderName, oldFolderName, targetDir };
+};
+
+const rewriteAllEmployeeDocs = (employeeDoc, folderName, targetDir) => {
+    const singleFields = ['photo', 'aadharCard', 'panCard', 'voterId', 'drivingLicense', 'resume', 'joiningLetter'];
+    for (const key of singleFields) {
+        if (employeeDoc[key]) {
+            employeeDoc[key] = rewriteEmployeeDocUrlPath(employeeDoc[key], folderName, targetDir);
+        }
+    }
+    const arrayFields = ['resumes', 'joiningLetters', 'salarySlips', 'insuranceDocs', 'mediclaimDocs', 'companyItemDocs'];
+    for (const key of arrayFields) {
+        if (Array.isArray(employeeDoc[key])) {
+            employeeDoc[key] = employeeDoc[key].map(doc => rewriteEmployeeDocUrlPath(doc, folderName, targetDir)).filter(Boolean);
+        }
+    }
+    if (employeeDoc.bankDetails && Array.isArray(employeeDoc.bankDetails.documents)) {
+        employeeDoc.bankDetails.documents = employeeDoc.bankDetails.documents
+            .map(doc => rewriteEmployeeDocUrlPath(doc, folderName, targetDir))
+            .filter(Boolean);
+    }
+};
 
 const getTodayIST = () => {
     const istDate = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
@@ -213,56 +372,22 @@ const storeEmployeeMaster = async (req, res) => {
         }
         const generatedEmpId = String(nextSeq).padStart(4, '0');
 
-        // Folder naming: name-empId
-        const namePart = (name || 'unknown').trim().replace(/[^a-z0-9]/gi, '_').toLowerCase();
-        const idPart = generatedEmpId.toLowerCase();
-        const folderName = idPart;
-
-        // If folder created by multer (using req.body.empId) is different, rename it
-        const reqEmpId = (req.body.empId || '').toLowerCase();
-        const tempFolderName = reqEmpId || 'unknown';
-        const conditionMet = tempFolderName !== idPart;
-        console.log(`[RENAME DEBUG] reqEmpId: "${reqEmpId}", idPart: "${idPart}", tempFolderName: "${tempFolderName}", condition met: ${conditionMet}`);
-        if (conditionMet) {
-            const useNas = process.env.USE_NAS === 'true';
-            let nasBase = process.env.NAS_BASE_PATH || '/app/storage';
-            if (useNas && !nasBase.startsWith('/')) nasBase = '/' + nasBase;
-            const localBase = process.env.LOCAL_BASE_PATH || './uploads';
-
-            const absoluteLocalBase = path.isAbsolute(localBase) ? localBase : path.join(process.cwd(), localBase);
-            const oldDir = path.join(absoluteLocalBase, 'employee_master', tempFolderName);
-            const newDir = path.join(absoluteLocalBase, 'employee_master', folderName);
-            console.log(`[RENAME DEBUG] Local oldDir: "${oldDir}", exists: ${fs.existsSync(oldDir)}`);
-            if (fs.existsSync(oldDir)) {
-                console.log(`[RENAME DEBUG] Local rename executing: "${oldDir}" -> "${newDir}"`);
-                fs.renameSync(oldDir, newDir);
-            }
-
-            console.log(`[RENAME DEBUG] useNas: ${useNas}`);
-            if (useNas) {
-                const oldNas = path.join(nasBase, 'employee_master', tempFolderName);
-                const newNas = path.join(nasBase, 'employee_master', folderName);
-                console.log(`[RENAME DEBUG] NAS oldNas: "${oldNas}", exists: ${fs.existsSync(oldNas)}`);
-                if (fs.existsSync(oldNas)) {
-                    console.log(`[RENAME DEBUG] NAS rename executing: "${oldNas}" -> "${newNas}"`);
-                    fs.renameSync(oldNas, newNas);
-                }
-            }
+        // Canonical folder naming: "0001-CAPITAL EMPLOYEE NAME"
+        const activeRoot = getEmployeeMasterStorageRoot();
+        const folderName = buildEmployeeFolderName(generatedEmpId, name);
+        const targetDir = path.join(activeRoot, folderName);
+        if (!fs.existsSync(targetDir)) {
+            fs.mkdirSync(targetDir, { recursive: true });
         }
 
         const fileToObj = (file) => {
             if (!file) return null;
             const f = Array.isArray(file) ? file[0] : file;
-            
-            // Adjust the saved filesystem path to reflect the renamed directory
-            let finalPath = f.path;
-            finalPath = finalPath
-                .replace(`/employee_master/${tempFolderName}/`, `/employee_master/${folderName}/`)
-                .replace(`\\employee_master\\${tempFolderName}\\`, `\\employee_master\\${folderName}\\`);
-                
+            if (!f) return null;
+            const finalPath = moveFileIntoFolder(f, targetDir);
             return {
                 name: f.originalname,
-                url: `/uploads/employee_master/${folderName}/${path.basename(f.path)}`,
+                url: `/uploads/employee_master/${folderName}/${path.basename(finalPath)}`,
                 path: finalPath
             };
         };
@@ -271,13 +396,10 @@ const storeEmployeeMaster = async (req, res) => {
             if (!filesArr) return [];
             const arr = Array.isArray(filesArr) ? filesArr : [filesArr];
             return arr.map(f => {
-                let finalPath = f.path;
-                finalPath = finalPath
-                    .replace(`/employee_master/${tempFolderName}/`, `/employee_master/${folderName}/`)
-                    .replace(`\\employee_master\\${tempFolderName}\\`, `\\employee_master\\${folderName}\\`);
+                const finalPath = moveFileIntoFolder(f, targetDir);
                 return {
                     name: f.originalname,
-                    url: `/uploads/employee_master/${folderName}/${path.basename(f.path)}`,
+                    url: `/uploads/employee_master/${folderName}/${path.basename(finalPath)}`,
                     path: finalPath
                 };
             });
@@ -296,6 +418,8 @@ const storeEmployeeMaster = async (req, res) => {
         const record = new EmployeeMaster({
             empId: generatedEmpId,
             name,
+            folderName,
+            storagePath: `/uploads/employee_master/${folderName}`,
             salary: Number(salary) || 0,
             previousSalary: Number(previousSalary) || 0,
             salaryDate: normalizedSalaryDate,
@@ -399,95 +523,52 @@ const updateEmployeeMaster = async (req, res) => {
             catch (e) { return val; }
         };
 
-        const oldNamePart = oldRecord.name.trim().replace(/[^a-z0-9]/gi, '_').toLowerCase();
-        const oldIdPart = oldRecord.empId.toLowerCase();
-        const oldFolderName = oldIdPart;
-        const newFolderName = oldIdPart;
-
-        // 1. Check if name changed -> rename directory if applicable
-        if (oldFolderName !== newFolderName) {
-            const useNas = process.env.USE_NAS === 'true';
-            let nasBase = process.env.NAS_BASE_PATH || '/app/storage';
-            if (useNas && !nasBase.startsWith('/')) nasBase = '/' + nasBase;
-            const localBase = process.env.LOCAL_BASE_PATH || './uploads';
-
-            // Local folder logic
-            const absoluteLocalBase = path.isAbsolute(localBase) ? localBase : path.join(process.cwd(), localBase);
-            const oldLocalDir = path.join(absoluteLocalBase, 'employee_master', oldFolderName);
-            const newLocalDir = path.join(absoluteLocalBase, 'employee_master', newFolderName);
-
-            if (fs.existsSync(oldLocalDir)) {
-                if (fs.existsSync(newLocalDir)) {
-                    // move files
-                    fs.readdirSync(oldLocalDir).forEach(file => {
-                        const src = path.join(oldLocalDir, file);
-                        const dest = path.join(newLocalDir, file);
-                        if (!fs.existsSync(dest)) fs.renameSync(src, dest);
-                    });
-                    fs.rmSync(oldLocalDir, { recursive: true, force: true });
-                } else {
-                    fs.renameSync(oldLocalDir, newLocalDir);
-                }
-            }
-
-            // NAS folder logic
-            if (useNas) {
-                const oldNasDir = path.join(nasBase, 'employee_master', oldFolderName);
-                const newNasDir = path.join(nasBase, 'employee_master', newFolderName);
-                if (fs.existsSync(oldNasDir)) {
-                    if (fs.existsSync(newNasDir)) {
-                        fs.readdirSync(oldNasDir).forEach(file => {
-                            const src = path.join(oldNasDir, file);
-                            const dest = path.join(newNasDir, file);
-                            if (!fs.existsSync(dest)) fs.renameSync(src, dest);
-                        });
-                        fs.rmSync(oldNasDir, { recursive: true, force: true });
-                    } else {
-                        fs.renameSync(oldNasDir, newNasDir);
-                    }
-                }
-            }
-        }
+        const effectiveName = (name !== undefined ? name : oldRecord.name) || '';
+        const { folderName: newFolderName, targetDir: newDir } = syncEmployeeFolder(oldRecord, effectiveName);
 
         const fileToObj = (file) => {
             if (!file) return null;
             const f = Array.isArray(file) ? file[0] : file;
+            if (!f) return null;
+            const finalPath = moveFileIntoFolder(f, newDir);
             return {
                 name: f.originalname,
-                url: `/uploads/employee_master/${newFolderName}/${path.basename(f.path)}`,
-                path: f.path
+                url: `/uploads/employee_master/${newFolderName}/${path.basename(finalPath)}`,
+                path: finalPath
             };
         };
         const filesToArr = (filesArr) => {
             if (!filesArr) return [];
             const arr = Array.isArray(filesArr) ? filesArr : [filesArr];
-            return arr.map(f => ({
-                name: f.originalname,
-                url: `/uploads/employee_master/${newFolderName}/${path.basename(f.path)}`,
-                path: f.path
-            }));
+            return arr.map(f => {
+                const finalPath = moveFileIntoFolder(f, newDir);
+                return {
+                    name: f.originalname,
+                    url: `/uploads/employee_master/${newFolderName}/${path.basename(finalPath)}`,
+                    path: finalPath
+                };
+            });
         };
 
         const updateUrlPath = (fileObj) => {
             if (!fileObj || !fileObj.url) return null;
-            if (oldFolderName !== newFolderName) {
-                fileObj.url = fileObj.url.replace(`/employee_master/${oldFolderName}/`, `/employee_master/${newFolderName}/`);
-                if (fileObj.path) {
-                    fileObj.path = fileObj.path.replace(`${oldFolderName}`, `${newFolderName}`);
-                }
-            }
-            return fileObj;
+            return rewriteEmployeeDocUrlPath(fileObj, newFolderName, newDir);
         };
 
-        let remainingDocs = [];
-        if (req.body.existingBankDocuments !== undefined) {
-            remainingDocs = parse(req.body.existingBankDocuments) || [];
-            remainingDocs = remainingDocs.map(doc => updateUrlPath(doc)).filter(Boolean);
-        } else {
-            remainingDocs = (oldRecord.bankDetails?.documents || []).map(doc => updateUrlPath(doc)).filter(Boolean);
-        }
-        const newUploads = filesToArr(files?.bankDocuments) || [];
-        const finalDocs = [...remainingDocs, ...newUploads];
+        const mergeDocArray = (existingKey, oldDocs, newFileList) => {
+            const safeOld = Array.isArray(oldDocs) ? oldDocs : [];
+            let remaining = [];
+            if (req.body[existingKey] !== undefined) {
+                remaining = parse(req.body[existingKey]) || [];
+                remaining = remaining.map(doc => updateUrlPath(doc)).filter(Boolean);
+            } else {
+                remaining = safeOld.map(doc => updateUrlPath(doc)).filter(Boolean);
+            }
+            const newlyAdded = filesToArr(newFileList) || [];
+            return [...remaining, ...newlyAdded];
+        };
+
+        const finalDocs = mergeDocArray('existingBankDocuments', oldRecord.bankDetails?.documents, files?.bankDocuments);
         const parsedBankDetails = parse(bankDetails) || {};
 
         if (name !== undefined) oldRecord.name = name;
@@ -528,70 +609,57 @@ const updateEmployeeMaster = async (req, res) => {
             oldRecord.showInPaymentReport = req.body.showInPaymentReport === 'true' || req.body.showInPaymentReport === true;
         }
 
-        if (files?.photo) oldRecord.photo = fileToObj(files.photo);
-        else if (oldRecord.photo) oldRecord.photo = updateUrlPath(oldRecord.photo);
-
-        if (files?.aadharCard) oldRecord.aadharCard = fileToObj(files.aadharCard);
-        else if (oldRecord.aadharCard) oldRecord.aadharCard = updateUrlPath(oldRecord.aadharCard);
-
-        if (files?.panCard) oldRecord.panCard = fileToObj(files.panCard);
-        else if (oldRecord.panCard) oldRecord.panCard = updateUrlPath(oldRecord.panCard);
-
-        if (files?.voterId) oldRecord.voterId = fileToObj(files.voterId);
-        else if (oldRecord.voterId) oldRecord.voterId = updateUrlPath(oldRecord.voterId);
-
-        if (files?.drivingLicense) oldRecord.drivingLicense = fileToObj(files.drivingLicense);
-        else if (oldRecord.drivingLicense) oldRecord.drivingLicense = updateUrlPath(oldRecord.drivingLicense);
-
-        const mergeDocArray = (existingKey, oldDocs, newFileList) => {
-            let remaining = [];
-            if (req.body[existingKey] !== undefined) {
-                remaining = parse(req.body[existingKey]) || [];
-                remaining = remaining.map(doc => updateUrlPath(doc)).filter(Boolean);
-            } else {
-                remaining = (oldDocs || []).map(doc => updateUrlPath(doc)).filter(Boolean);
+        const applySingleDocField = (fieldName, existingBodyKey, uploadedFile) => {
+            const oldDoc = oldRecord[fieldName];
+            if (uploadedFile) {
+                oldRecord[fieldName] = fileToObj(uploadedFile);
+            } else if (req.body[existingBodyKey] !== undefined) {
+                const parsedExisting = parse(req.body[existingBodyKey]);
+                oldRecord[fieldName] = parsedExisting ? updateUrlPath(parsedExisting) : null;
+            } else if (oldDoc) {
+                oldRecord[fieldName] = updateUrlPath(oldDoc);
             }
-            const newlyAdded = filesToArr(newFileList) || [];
-            return [...remaining, ...newlyAdded];
         };
 
-        if (files?.resume) {
-            oldRecord.resume = fileToObj(files.resume);
-            oldRecord.resumes = mergeDocArray('existingResumes', oldRecord.resumes, files.resume);
-        } else if (req.body.existingResume !== undefined) {
-            oldRecord.resume = parse(req.body.existingResume);
-        } else if (oldRecord.resume) {
-            oldRecord.resume = updateUrlPath(oldRecord.resume);
-        }
+        applySingleDocField('photo', 'existingPhoto', files?.photo);
+        applySingleDocField('aadharCard', 'existingAadharCard', files?.aadharCard);
+        applySingleDocField('panCard', 'existingPanCard', files?.panCard);
+        applySingleDocField('voterId', 'existingVoterId', files?.voterId);
+        applySingleDocField('drivingLicense', 'existingDrivingLicense', files?.drivingLicense);
 
-        if (req.body.existingResumes !== undefined) {
+        applySingleDocField('resume', 'existingResume', files?.resume);
+        if (req.body.existingResumes !== undefined || files?.resume) {
             oldRecord.resumes = mergeDocArray('existingResumes', oldRecord.resumes, files?.resume);
+        } else if (Array.isArray(oldRecord.resumes)) {
+            oldRecord.resumes = oldRecord.resumes.map(doc => updateUrlPath(doc)).filter(Boolean);
         }
 
-        if (files?.joiningLetter) {
-            oldRecord.joiningLetter = fileToObj(files.joiningLetter);
-            oldRecord.joiningLetters = mergeDocArray('existingJoiningLetters', oldRecord.joiningLetters, files.joiningLetter);
-        } else if (req.body.existingJoiningLetter !== undefined) {
-            oldRecord.joiningLetter = parse(req.body.existingJoiningLetter);
-        } else if (oldRecord.joiningLetter) {
-            oldRecord.joiningLetter = updateUrlPath(oldRecord.joiningLetter);
-        }
-
-        if (req.body.existingJoiningLetters !== undefined) {
+        applySingleDocField('joiningLetter', 'existingJoiningLetter', files?.joiningLetter);
+        if (req.body.existingJoiningLetters !== undefined || files?.joiningLetter) {
             oldRecord.joiningLetters = mergeDocArray('existingJoiningLetters', oldRecord.joiningLetters, files?.joiningLetter);
+        } else if (Array.isArray(oldRecord.joiningLetters)) {
+            oldRecord.joiningLetters = oldRecord.joiningLetters.map(doc => updateUrlPath(doc)).filter(Boolean);
         }
 
         if (req.body.existingSalarySlips !== undefined || files?.salarySlips) {
             oldRecord.salarySlips = mergeDocArray('existingSalarySlips', oldRecord.salarySlips, files?.salarySlips);
+        } else if (Array.isArray(oldRecord.salarySlips)) {
+            oldRecord.salarySlips = oldRecord.salarySlips.map(doc => updateUrlPath(doc)).filter(Boolean);
         }
         if (req.body.existingInsuranceDocs !== undefined || files?.insuranceDocs) {
             oldRecord.insuranceDocs = mergeDocArray('existingInsuranceDocs', oldRecord.insuranceDocs, files?.insuranceDocs);
+        } else if (Array.isArray(oldRecord.insuranceDocs)) {
+            oldRecord.insuranceDocs = oldRecord.insuranceDocs.map(doc => updateUrlPath(doc)).filter(Boolean);
         }
         if (req.body.existingMediclaimDocs !== undefined || files?.mediclaimDocs) {
             oldRecord.mediclaimDocs = mergeDocArray('existingMediclaimDocs', oldRecord.mediclaimDocs, files?.mediclaimDocs);
+        } else if (Array.isArray(oldRecord.mediclaimDocs)) {
+            oldRecord.mediclaimDocs = oldRecord.mediclaimDocs.map(doc => updateUrlPath(doc)).filter(Boolean);
         }
         if (req.body.existingCompanyItemDocs !== undefined || files?.companyItemDocs) {
             oldRecord.companyItemDocs = mergeDocArray('existingCompanyItemDocs', oldRecord.companyItemDocs, files?.companyItemDocs);
+        } else if (Array.isArray(oldRecord.companyItemDocs)) {
+            oldRecord.companyItemDocs = oldRecord.companyItemDocs.map(doc => updateUrlPath(doc)).filter(Boolean);
         }
 
         if (company !== undefined) oldRecord.company = (company || '').trim();
@@ -716,10 +784,15 @@ const deleteEmployeeMaster = async (req, res) => {
         const record = await EmployeeMaster.findByIdAndDelete(_id);
         if (!record) return res.status(404).json({ success: false, message: 'Employee not found' });
 
-        // Optional: Delete physical files
-        const folderPath = path.join(process.cwd(), 'uploads', 'employee_master', record.empId);
-        if (fs.existsSync(folderPath)) {
-            fs.rmSync(folderPath, { recursive: true, force: true });
+        // Delete physical files folder (supports both "<empId>-<CAPITAL NAME>" and legacy "<empId>" on Local/NAS)
+        const activeRoot = getEmployeeMasterStorageRoot();
+        const candidateDir = resolveExistingEmployeeFolder(
+            activeRoot,
+            record.empId,
+            record.folderName || record.empId
+        );
+        if ((record.folderName || record.empId) && fs.existsSync(candidateDir)) {
+            fs.rmSync(candidateDir, { recursive: true, force: true });
         }
 
         res.json({ success: true, message: 'Employee deleted successfully' });
@@ -1521,13 +1594,20 @@ const uploadSalarySlips = async (req, res) => {
         const employee = await EmployeeMaster.findById(_id);
         if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
 
-        const folderName = (employee.empId || 'unknown').toLowerCase();
-        const newSlips = files.map((f, idx) => ({
-            name: f.originalname,
-            url: `/uploads/employee_master/${folderName}/${path.basename(f.path)}`,
-            path: f.path,
-            title: title ? (files.length > 1 ? `${title} (${idx + 1})` : title) : f.originalname
-        }));
+        const { folderName, oldFolderName, targetDir } = syncEmployeeFolder(employee);
+        if (oldFolderName !== folderName) {
+            rewriteAllEmployeeDocs(employee, folderName, targetDir);
+        }
+
+        const newSlips = files.map((f, idx) => {
+            const finalPath = moveFileIntoFolder(f, targetDir);
+            return {
+                name: f.originalname,
+                url: `/uploads/employee_master/${folderName}/${path.basename(finalPath)}`,
+                path: finalPath,
+                title: title ? (files.length > 1 ? `${title} (${idx + 1})` : title) : f.originalname
+            };
+        });
 
         if (!Array.isArray(employee.salarySlips)) employee.salarySlips = [];
         employee.salarySlips.push(...newSlips);
@@ -1557,11 +1637,16 @@ const uploadJoiningLetter = async (req, res) => {
         const employee = await EmployeeMaster.findById(_id);
         if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
 
-        const folderName = (employee.empId || 'unknown').toLowerCase();
+        const { folderName, oldFolderName, targetDir } = syncEmployeeFolder(employee);
+        if (oldFolderName !== folderName) {
+            rewriteAllEmployeeDocs(employee, folderName, targetDir);
+        }
+
+        const finalPath = moveFileIntoFolder(file, targetDir);
         const letterObj = {
             name: file.originalname,
-            url: `/uploads/employee_master/${folderName}/${path.basename(file.path)}`,
-            path: file.path,
+            url: `/uploads/employee_master/${folderName}/${path.basename(finalPath)}`,
+            path: finalPath,
             title: req.body.title || 'Official Joining Letter'
         };
 

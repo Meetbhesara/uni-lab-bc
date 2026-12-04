@@ -23,6 +23,27 @@ function buildClientFolderName(clientId, clientName) {
 }
 
 /**
+ * Sanitizes employee name for folder naming in CAPITAL LETTERS.
+ */
+function sanitizeEmployeeFolderNamePart(empName) {
+    const cleaned = String(empName || 'UNKNOWN_EMPLOYEE')
+        .trim()
+        .replace(/[<>:"/\\|?*]+/g, '_')
+        .replace(/\s+/g, ' ')
+        .toUpperCase();
+    return cleaned || 'UNKNOWN_EMPLOYEE';
+}
+
+/**
+ * Builds canonical employee folder name: "<empId>-<CAPITAL EMPLOYEE NAME>"
+ */
+function buildEmployeeFolderName(empId, empName) {
+    const idStr = String(empId || '').trim();
+    const namePart = sanitizeEmployeeFolderNamePart(empName);
+    return idStr ? `${idStr}-${namePart}` : namePart;
+}
+
+/**
  * Sanitizes site name for folder naming in CAPITAL LETTERS.
  */
 function sanitizeSiteFolderNamePart(siteName) {
@@ -231,14 +252,55 @@ function resolveCaseInsensitiveFile(basePath, relativeUrl) {
     return null;
 }
 
+/**
+ * Resolves an existing employee folder inside employee_master using:
+ * 1. Exact/case-insensitive match on preferredFolderName (e.g. "0001-MEET BHESARA")
+ * 2. Prefix match on "<empId>-" (e.g. "0001-...")
+ * 3. Legacy exact match on "<empId>" (e.g. "0001")
+ */
+function resolveExistingEmployeeFolder(employeeMasterRoot, empId, preferredFolderName = '') {
+    const rawId = String(empId || '').trim();
+    const desired = String(preferredFolderName || rawId || 'unknown').trim();
+    if (!employeeMasterRoot || !desired) return path.join(employeeMasterRoot || '', desired || '');
+    try {
+        if (fs.existsSync(employeeMasterRoot)) {
+            const entries = fs.readdirSync(employeeMasterRoot);
+            if (entries.includes(desired)) {
+                return path.join(employeeMasterRoot, desired);
+            }
+            const lowerDesired = desired.toLowerCase();
+            const caseMatch = entries.find(e => e.toLowerCase().trim() === lowerDesired);
+            if (caseMatch) {
+                return path.join(employeeMasterRoot, caseMatch);
+            }
+            if (rawId && rawId.toLowerCase() !== 'unknown') {
+                const lowerPrefix = (rawId + '-').toLowerCase();
+                const prefixMatch = entries.find(e => e.toLowerCase().startsWith(lowerPrefix));
+                if (prefixMatch) {
+                    return path.join(employeeMasterRoot, prefixMatch);
+                }
+                const lowerId = rawId.toLowerCase();
+                const legacyMatch = entries.find(e => e.toLowerCase().trim() === lowerId);
+                if (legacyMatch) {
+                    return path.join(employeeMasterRoot, legacyMatch);
+                }
+            }
+        }
+    } catch (e) {}
+    return path.join(employeeMasterRoot, desired);
+}
+
 module.exports = {
     sanitizeClientFolderNamePart,
     buildClientFolderName,
+    sanitizeEmployeeFolderNamePart,
+    buildEmployeeFolderName,
     sanitizeSiteFolderNamePart,
     buildSiteFolderName,
     getClientIdRangeForName,
     resolveExistingFolder,
     resolveExistingClientFolder,
+    resolveExistingEmployeeFolder,
     resolveExistingSiteFolder,
     getSiteMasterPath,
     resolveCaseInsensitiveFile
