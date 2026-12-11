@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const DocumentSchema = new mongoose.Schema({
     name: { type: String, required: true },
     url: { type: String, required: true },
-    type: { type: String }, // 'GST' or 'MSME'
+    type: { type: String }, // 'GST', 'PAN', 'MSME', or 'BANK'
     path: { type: String, required: true }
 }, { _id: false });
 
@@ -30,6 +30,11 @@ const ClientMasterSchema = new mongoose.Schema({
     refNo: {
         type: String,
         trim: true
+    },
+    clientGroup: {
+        type: String,
+        trim: true,
+        default: ''
     },
     // Legacy single email (kept for backward compatibility)
     email: {
@@ -58,6 +63,11 @@ const ClientMasterSchema = new mongoose.Schema({
         type: String,
         trim: true
     },
+    district: {
+        type: String,
+        trim: true,
+        default: ''
+    },
     state: {
         type: String,
         trim: true
@@ -73,6 +83,17 @@ const ClientMasterSchema = new mongoose.Schema({
     msmeNo: {
         type: String,
         trim: true
+    },
+    bankDetails: {
+        accountHolderName: { type: String, trim: true, default: '' },
+        accountNumber: { type: String, trim: true, default: '' },
+        ifscCode: { type: String, trim: true, uppercase: true, default: '' },
+        bankName: { type: String, trim: true, default: '' },
+        bankAddress: { type: String, trim: true, default: '' }
+    },
+    openingBalance: {
+        amount: { type: Number, default: 0 },
+        type: { type: String, trim: true, default: '' }
     },
     documents: [DocumentSchema],
     createdAt: {

@@ -45,8 +45,54 @@ const ProductSchema = new mongoose.Schema({
     createdAt: { type: Date, default: Date.now }
 });
 
-// ── Pre-Save Hook: Auto-generate unique slug if not present ──────────
+// ── Pre-Save Hook: Sanitize text/media fields & auto-generate unique slug ──
 ProductSchema.pre('save', async function (next) {
+    const {
+        cleanSingleLine,
+        cleanDescriptionText,
+        dedupeStrings,
+        dedupeMediaUrls,
+        cleanDetailsObject,
+        cleanSizesArray,
+    } = require('../utils/productSanitizer');
+
+    if (typeof this.name === 'string') {
+        this.name = cleanSingleLine(this.name);
+    }
+    if (typeof this.description === 'string') {
+        this.description = cleanDescriptionText(this.description);
+    }
+    if (typeof this.category === 'string') {
+        this.category = cleanSingleLine(this.category);
+    }
+    if (typeof this.vendor === 'string') {
+        this.vendor = cleanSingleLine(this.vendor);
+    }
+    if (Array.isArray(this.alternativeNames)) {
+        this.alternativeNames = dedupeStrings(this.alternativeNames);
+    }
+    if (Array.isArray(this.images)) {
+        this.images = dedupeMediaUrls(this.images);
+    }
+    if (Array.isArray(this.localImages)) {
+        this.localImages = dedupeMediaUrls(this.localImages);
+    }
+    if (Array.isArray(this.videoLinks)) {
+        this.videoLinks = dedupeMediaUrls(this.videoLinks);
+    }
+    if (Array.isArray(this.localVideos)) {
+        this.localVideos = dedupeMediaUrls(this.localVideos);
+    }
+    if (Array.isArray(this.sizes)) {
+        this.sizes = cleanSizesArray(this.sizes);
+    }
+    if (this.details && this.isModified('details')) {
+        const cleanedDetails = cleanDetailsObject(this.details);
+        if (cleanedDetails && typeof cleanedDetails === 'object' && !Array.isArray(cleanedDetails)) {
+            this.details = cleanedDetails;
+        }
+    }
+
     if ((this.isNew || this.isModified('name')) && !this.slug && this.name) {
         try {
             const { generateUniqueSlug } = require('../utils/slugify');

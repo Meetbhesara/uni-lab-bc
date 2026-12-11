@@ -73,12 +73,16 @@ router.get('/next-id', getNextClientId);
 
 router.post('/', upload.fields([
     { name: 'gstCert', maxCount: 1 },
-    { name: 'msmeCert', maxCount: 1 }
+    { name: 'panCert', maxCount: 1 },
+    { name: 'msmeCert', maxCount: 1 },
+    { name: 'bankPhoto', maxCount: 1 }
 ]), storeClientMaster);
 
 router.put('/:id', upload.fields([
     { name: 'gstCert', maxCount: 1 },
-    { name: 'msmeCert', maxCount: 1 }
+    { name: 'panCert', maxCount: 1 },
+    { name: 'msmeCert', maxCount: 1 },
+    { name: 'bankPhoto', maxCount: 1 }
 ]), updateClientMaster);
 
 router.get('/', getClients);

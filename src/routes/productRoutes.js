@@ -13,6 +13,7 @@ const cpUpload = upload.fields([
 ]);
 
 router.get('/', productController.getProducts);
+router.get('/fuzzy-search', productController.fuzzySearchProducts);
 router.get('/subcategories', productController.getSubcategories);
 router.get('/count', productController.getProductCount);
 router.get('/slug/:slug', productController.getProductBySlug);

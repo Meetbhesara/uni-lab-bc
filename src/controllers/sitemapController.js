@@ -6,17 +6,27 @@ let lastCacheTime = 0;
 const CACHE_DURATION_MS = 15 * 60 * 1000;
 
 const escapeXml = (unsafe) => {
-    if (!unsafe) return '';
-    return unsafe.replace(/[<>&'"]/g, (c) => {
-        switch (c) {
-            case '<': return '&lt;';
-            case '>': return '&gt;';
-            case '&': return '&amp;';
-            case '\'': return '&apos;';
-            case '"': return '&quot;';
-            default: return c;
-        }
-    });
+    if (unsafe === null || unsafe === undefined) return '';
+    return String(unsafe)
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+        .replace(/[<>&'"]/g, (c) => {
+            switch (c) {
+                case '<': return '&lt;';
+                case '>': return '&gt;';
+                case '&': return '&amp;';
+                case '\'': return '&apos;';
+                case '"': return '&quot;';
+                default: return c;
+            }
+        });
+};
+
+const resolveAbsoluteImageUrl = (rawPath) => {
+    if (!rawPath) return '';
+    const trimmed = String(rawPath).trim();
+    if (!trimmed) return '';
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    return `https://uecivil.com${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`;
 };
 
 const generateSitemapXml = async () => {
@@ -71,7 +81,7 @@ const generateSitemapXml = async () => {
     // 4. Dynamic Categorized Products directly from MongoDB (newest first, SEO slug fallback to _id)
     const products = await Product.find(
         { category: { $exists: true, $type: 'string', $nin: ['', 'undefined', 'null'] } },
-        '_id name slug category alternativeNames updatedAt createdAt'
+        '_id name slug category alternativeNames images localImages updatedAt createdAt'
     )
         .sort({ createdAt: -1, _id: -1 })
         .lean();
@@ -84,20 +94,37 @@ const generateSitemapXml = async () => {
             try { lastmod = new Date(product.createdAt).toISOString().split('T')[0]; } catch (e) {}
         }
 
-        const productSlug = product.slug || product._id;
+        const productSlug = String(product.slug || product._id).trim();
+        const rawImages = [
+            ...(Array.isArray(product.localImages) ? product.localImages : []),
+            ...(Array.isArray(product.images) ? product.images : [])
+        ];
+        const uniqueImages = [...new Set(rawImages.map(resolveAbsoluteImageUrl).filter(Boolean))].slice(0, 5);
+        const cleanTitle = product.name ? String(product.name).trim() : '';
 
         return {
-            loc: `https://uecivil.com/products/${productSlug}`,
+            loc: `https://uecivil.com/products/${encodeURIComponent(productSlug)}`,
             priority: '0.85',
             changefreq: 'weekly',
-            lastmod: lastmod
+            lastmod,
+            images: uniqueImages.map(imgUrl => ({
+                loc: imgUrl,
+                title: cleanTitle ? `${cleanTitle} — Unique Engineering India` : ''
+            }))
         };
     });
 
-    const allUrls = [...staticPages, ...surveyPages, ...categoryPages, ...productPages];
+    // Deduplicate URLs by loc while preserving order
+    const seenLocs = new Set();
+    const allUrls = [...staticPages, ...surveyPages, ...categoryPages, ...productPages].filter(u => {
+        if (!u.loc || seenLocs.has(u.loc)) return false;
+        seenLocs.add(u.loc);
+        return true;
+    });
 
     let xml = `<?xml version="1.0" encoding="UTF-8"?>\n`;
     xml += `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"\n`;
+    xml += `        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"\n`;
     xml += `        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"\n`;
     xml += `        xsi:schemaLocation="http://www.sitemaps.org/schemas/sitemap/0.9\n`;
     xml += `                            http://www.sitemaps.org/schemas/sitemap/0.9/sitemap.xsd">\n`;
@@ -108,6 +135,16 @@ const generateSitemapXml = async () => {
         xml += `        <lastmod>${u.lastmod}</lastmod>\n`;
         xml += `        <changefreq>${u.changefreq}</changefreq>\n`;
         xml += `        <priority>${u.priority}</priority>\n`;
+        if (Array.isArray(u.images) && u.images.length > 0) {
+            u.images.forEach(img => {
+                xml += `        <image:image>\n`;
+                xml += `            <image:loc>${escapeXml(img.loc)}</image:loc>\n`;
+                if (img.title) {
+                    xml += `            <image:title>${escapeXml(img.title)}</image:title>\n`;
+                }
+                xml += `        </image:image>\n`;
+            });
+        }
         xml += `    </url>\n`;
     });
 
@@ -119,7 +156,7 @@ const getSitemap = async (req, res) => {
     try {
         const now = Date.now();
         if (cachedSitemap && (now - lastCacheTime < CACHE_DURATION_MS)) {
-            res.header('Content-Type', 'application/xml');
+            res.header('Content-Type', 'application/xml; charset=utf-8');
             res.header('Cache-Control', 'public, max-age=900');
             return res.send(cachedSitemap);
         }
@@ -128,7 +165,7 @@ const getSitemap = async (req, res) => {
         cachedSitemap = xml;
         lastCacheTime = now;
 
-        res.header('Content-Type', 'application/xml');
+        res.header('Content-Type', 'application/xml; charset=utf-8');
         res.header('Cache-Control', 'public, max-age=900');
         res.send(xml);
     } catch (error) {

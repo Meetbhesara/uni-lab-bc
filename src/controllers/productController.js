@@ -1,6 +1,16 @@
 const Product = require('../models/Product');
 const SystemSettings = require('../models/SystemSettings');
 const { invalidateSitemapCache } = require('./sitemapController');
+const { fuzzySearchProductsList } = require('../utils/fuzzyProductSearch');
+const { resolveLegacySlug } = require('../utils/legacySlugRedirects');
+const {
+    cleanSingleLine,
+    cleanDescriptionText,
+    parseAndCleanAlternativeNames,
+    dedupeMediaUrls,
+    cleanDetailsObject,
+    cleanSizesArray,
+} = require('../utils/productSanitizer');
 const cloudinary = require('../configs/cloudinary');
 
 const INDEXNOW_KEY = 'uecivil-indexnow-2026a9f4c8e1';
@@ -229,6 +239,13 @@ const getProductById = async (req, res) => {
         }
 
         if (!product) {
+            const targetSlug = resolveLegacySlug(identifier);
+            if (targetSlug) {
+                product = await Product.findOne({ slug: targetSlug });
+            }
+        }
+
+        if (!product) {
             const escaped = identifier.replace(/[-]/g, ' ');
             product = await Product.findOne({
                 $or: [
@@ -313,7 +330,11 @@ const createProduct = async (req, res) => {
             hasCalibration, calibrationSellingPriceStart, calibrationSellingPriceEnd, 
             calibrationDealerPrice, calibrationVendors } = req.body;
 
-        if (!name || !description || !category) {
+        const cleanName = cleanSingleLine(name);
+        const cleanDescription = cleanDescriptionText(description);
+        const cleanCategory = cleanSingleLine(category);
+
+        if (!cleanName || !cleanDescription || !cleanCategory) {
             console.warn('âš ï¸ Validation failed: Missing required fields (name, description, category)');
             return res.status(400).json({ msg: 'Please provide required fields: name, description, category' });
         }
@@ -357,18 +378,7 @@ const createProduct = async (req, res) => {
             }
         }
 
-        let parsedAlternativeNames = [];
-        if (alternativeNames) {
-            if (typeof alternativeNames === 'string') {
-                try {
-                    parsedAlternativeNames = JSON.parse(alternativeNames);
-                } catch (e) {
-                    parsedAlternativeNames = [alternativeNames];
-                }
-            } else if (Array.isArray(alternativeNames)) {
-                parsedAlternativeNames = alternativeNames;
-            }
-        }
+        const parsedAlternativeNames = parseAndCleanAlternativeNames(alternativeNames);
 
         let parsedDetails = details;
         if (details && typeof details === 'string') {
@@ -378,6 +388,7 @@ const createProduct = async (req, res) => {
                 console.error('Error parsing details:', e);
             }
         }
+        parsedDetails = cleanDetailsObject(parsedDetails);
 
         let parsedVendors = [];
         if (vendors) {
@@ -424,34 +435,39 @@ const createProduct = async (req, res) => {
         }
 
         const { generateUniqueSlug } = require('../utils/slugify');
-        const productSlug = await generateUniqueSlug(req.body.slug || name, Product);
+        const requestedSlug = cleanSingleLine(req.body.slug);
+        const productSlug = await generateUniqueSlug(requestedSlug || cleanName, Product);
 
         const newProduct = new Product({
             slug: productSlug,
-            name,
-            description,
-            category,
+            name: cleanName,
+            description: cleanDescription,
+            category: cleanCategory,
             details: parsedDetails,
             sellingPriceStart,
             sellingPriceEnd,
             purchasePrice,
             dealerPrice,
-            vendor,
-            vendors: parsedVendors,
+            vendor: cleanSingleLine(vendor),
+            vendors: Array.isArray(parsedVendors)
+                ? parsedVendors.map(v => ({ ...v, name: cleanSingleLine(v?.name) }))
+                : parsedVendors,
             hasCalibration: hasCalibration === 'true' || hasCalibration === true,
             calibrationSellingPriceStart,
             calibrationSellingPriceEnd,
             calibrationDealerPrice,
-            calibrationVendors: parsedCalibrationVendors,
+            calibrationVendors: Array.isArray(parsedCalibrationVendors)
+                ? parsedCalibrationVendors.map(v => ({ ...v, name: cleanSingleLine(v?.name) }))
+                : parsedCalibrationVendors,
             alternativeNames: parsedAlternativeNames,
-            images,
+            images: dedupeMediaUrls(images),
             pdf,
-            localImages,
+            localImages: dedupeMediaUrls(localImages),
             localPdf,
-            localVideos,
-            videoLinks: parsedVideoLinks,
+            localVideos: dedupeMediaUrls(localVideos),
+            videoLinks: dedupeMediaUrls(parsedVideoLinks),
             stock: parsedStock,
-            sizes: parsedSizes
+            sizes: cleanSizesArray(parsedSizes)
         });
 
         const product = await newProduct.save();
@@ -496,21 +512,26 @@ const updateProduct = async (req, res) => {
         const calibrationSellingPriceEnd = cleanNumber(req.body.calibrationSellingPriceEnd);
         const calibrationDealerPrice = cleanNumber(req.body.calibrationDealerPrice);
 
-        if (req.body.slug) {
+        const cleanName = name !== undefined ? cleanSingleLine(name) : '';
+        const cleanDescription = description !== undefined ? cleanDescriptionText(description) : '';
+        const cleanCategory = category !== undefined ? cleanSingleLine(category) : '';
+        const requestedSlug = cleanSingleLine(req.body.slug);
+
+        if (requestedSlug) {
             const { generateUniqueSlug } = require('../utils/slugify');
-            product.slug = await generateUniqueSlug(req.body.slug, Product, product._id);
-        } else if (name && !product.slug) {
+            product.slug = await generateUniqueSlug(requestedSlug, Product, product._id);
+        } else if (cleanName && !product.slug) {
             const { generateUniqueSlug } = require('../utils/slugify');
-            product.slug = await generateUniqueSlug(name, Product, product._id);
+            product.slug = await generateUniqueSlug(cleanName, Product, product._id);
         }
-        if (name) product.name = name;
-        if (description) product.description = description;
-        if (category) product.category = category;
+        if (cleanName) product.name = cleanName;
+        if (cleanDescription) product.description = cleanDescription;
+        if (cleanCategory) product.category = cleanCategory;
         if (sellingPriceStart !== undefined) product.sellingPriceStart = sellingPriceStart;
         if (sellingPriceEnd !== undefined) product.sellingPriceEnd = sellingPriceEnd;
         if (purchasePrice !== undefined) product.purchasePrice = purchasePrice;
         if (dealerPrice !== undefined) product.dealerPrice = dealerPrice;
-        if (vendor !== undefined) product.vendor = vendor;
+        if (vendor !== undefined) product.vendor = cleanSingleLine(vendor);
 
         if (req.body.hasCalibration !== undefined) {
             product.hasCalibration = req.body.hasCalibration === 'true' || req.body.hasCalibration === true;
@@ -551,19 +572,7 @@ const updateProduct = async (req, res) => {
         }
 
         if (alternativeNames !== undefined) {
-            let parsedAlternativeNames = alternativeNames;
-            if (typeof alternativeNames === 'string') {
-                try {
-                    if (alternativeNames.trim().startsWith('[')) {
-                        parsedAlternativeNames = JSON.parse(alternativeNames);
-                    } else {
-                        parsedAlternativeNames = [alternativeNames];
-                    }
-                } catch (e) {
-                    parsedAlternativeNames = [];
-                }
-            }
-            product.alternativeNames = parsedAlternativeNames;
+            product.alternativeNames = parseAndCleanAlternativeNames(alternativeNames);
         }
 
         if (details) {
@@ -575,7 +584,7 @@ const updateProduct = async (req, res) => {
                     console.error('Error parsing details for update:', e);
                 }
             }
-            product.details = parsedDetails;
+            product.details = cleanDetailsObject(parsedDetails);
             product.markModified('details');
         }
 
@@ -592,7 +601,7 @@ const updateProduct = async (req, res) => {
                     parsedVideoLinks = [];
                 }
             }
-            product.videoLinks = parsedVideoLinks;
+            product.videoLinks = dedupeMediaUrls(Array.isArray(parsedVideoLinks) ? parsedVideoLinks : []);
         }
 
         if (req.body.sizes !== undefined) {
@@ -602,7 +611,7 @@ const updateProduct = async (req, res) => {
             } else if (Array.isArray(req.body.sizes)) {
                 parsedSizes = req.body.sizes;
             }
-            product.sizes = parsedSizes;
+            product.sizes = cleanSizesArray(parsedSizes);
         }
 
         let currentImages = [];
@@ -623,8 +632,9 @@ const updateProduct = async (req, res) => {
         // If existingPhotos NOT exists but we have files, we might be appending.
 
         if (req.body.existingPhotos) {
-            product.images = currentImages;
-            product.localImages = currentImages;
+            const dedupedPhotos = dedupeMediaUrls(currentImages);
+            product.images = dedupedPhotos;
+            product.localImages = dedupedPhotos;
         }
 
         let currentVideos = [];
@@ -764,9 +774,94 @@ const getProductCount = async (req, res) => {
         res.status(500).json({ success: false, message: err.message });
     }
 };
+
+/**
+ * Dedicated Fuzzy Search API (separate from existing getProducts)
+ * GET /api/products/fuzzy-search?q=...&category=...&limit=...
+ */
+const fuzzySearchProducts = async (req, res) => {
+    try {
+        const rawQuery = (req.query.q || req.query.search || '').trim();
+        const { category } = req.query;
+        const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+
+        // Preserve same admin/public visibility rules as getProducts
+        let user = null;
+        const tokenHeader = req.header('x-auth-token') || req.header('Authorization');
+        if (tokenHeader) {
+            try {
+                let token = tokenHeader.startsWith('Bearer ') ? tokenHeader.slice(7).trimLeft() : tokenHeader;
+                if (token) {
+                    const jwt = require('jsonwebtoken');
+                    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+                    user = decoded.user || decoded;
+                }
+            } catch (e) { }
+        }
+
+        let showPurchasePrice = false;
+        let showStock = false;
+        if (user && user.id) {
+            try {
+                const dbUser = await require('../models/User').findById(user.id);
+                if (dbUser && dbUser.isAdmin) {
+                    showPurchasePrice = true;
+                    showStock = dbUser.isSuperAdmin
+                        ? true
+                        : (dbUser.permissions && dbUser.permissions.showStock ? !!dbUser.permissions.showStock.read : true);
+                }
+            } catch (e) { }
+        }
+
+        const filter = {};
+        if (category && category !== 'All' && category !== 'undefined' && category !== 'null') {
+            filter.category = { $regex: new RegExp(`^${String(category).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') };
+        } else if (!showPurchasePrice) {
+            filter.category = { $exists: true, $type: 'string', $nin: ['', 'undefined', 'null'] };
+        }
+
+        const allProducts = await Product.find(filter).sort({ createdAt: -1, _id: -1 });
+        const plainProducts = allProducts.map(product => {
+            const p = product.toObject({ getters: true, virtuals: false, flattenMaps: true });
+            if (!showPurchasePrice) {
+                delete p.purchasePrice;
+                delete p.vendors;
+            }
+            if (!showStock) {
+                delete p.stock;
+            }
+            return p;
+        });
+
+        if (!rawQuery) {
+            return res.json({
+                success: true,
+                query: '',
+                total: plainProducts.slice(0, limit).length,
+                products: plainProducts.slice(0, limit),
+            });
+        }
+
+        const ranked = fuzzySearchProductsList(plainProducts, rawQuery, { limit, minScore: 0.42 });
+        return res.json({
+            success: true,
+            query: rawQuery,
+            total: ranked.length,
+            products: ranked.map(item => ({
+                ...item.product,
+                _fuzzyScore: item.score,
+            })),
+        });
+    } catch (err) {
+        console.error('❌ Error in fuzzySearchProducts:', err);
+        res.status(500).json({ success: false, message: err.message || 'Server Error' });
+    }
+};
+
 module.exports = {
     getProductCount,
     getProducts,
+    fuzzySearchProducts,
     getProductById,
     getProductBySlug,
     createProduct,

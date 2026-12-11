@@ -65,20 +65,30 @@ function buildSiteFolderName(siteId, siteName) {
 }
 
 /**
+ * Formats a numeric client ID to at least 6 digits (e.g. 0 -> "000000", 200000 -> "200000").
+ */
+function formatClientId(num) {
+    return String(num).padStart(6, '0');
+}
+
+/**
  * Returns the numeric ID range { base, max } for a client name's starting letter:
- * A -> 100000..199999, B -> 200000..299999, ..., Z -> 2600000..2699999.
- * Non-A-Z fallback -> 2700000..2799999.
+ * A -> 000001..099999 (100000..199999 skipped), B -> 200001..299999, C -> 300001..399999, ..., Z -> 2600001..2699999.
+ * Non-A-Z fallback -> 2700001..2799999.
  */
 function getClientIdRangeForName(clientName) {
     const trimmed = String(clientName || '').trim().toUpperCase();
     const firstChar = trimmed.charAt(0);
     const code = firstChar ? firstChar.charCodeAt(0) : 0;
-    if (code >= 65 && code <= 90) {
-        const letterIndex = code - 64; // A=1, B=2, ..., Z=26
-        const base = letterIndex * 100000;
-        return { base, max: base + 99999, letter: firstChar };
+    if (code === 65) {
+        return { base: 1, max: 99999, letter: 'A' };
     }
-    return { base: 2700000, max: 2799999, letter: 'OTHER' };
+    if (code >= 66 && code <= 90) {
+        const letterIndex = code - 64; // B=2, C=3, ..., Z=26
+        const prefix = letterIndex * 100000;
+        return { base: prefix + 1, max: prefix + 99999, letter: firstChar };
+    }
+    return { base: 2700001, max: 2799999, letter: 'OTHER' };
 }
 
 /**
@@ -298,6 +308,7 @@ module.exports = {
     sanitizeSiteFolderNamePart,
     buildSiteFolderName,
     getClientIdRangeForName,
+    formatClientId,
     resolveExistingFolder,
     resolveExistingClientFolder,
     resolveExistingEmployeeFolder,

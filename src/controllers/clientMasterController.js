@@ -7,6 +7,7 @@ const { addToGoogleContacts } = require('../utils/googleContacts');
 const {
     buildClientFolderName,
     getClientIdRangeForName,
+    formatClientId,
     resolveExistingClientFolder
 } = require('../utils/pathHelper');
 
@@ -39,7 +40,7 @@ const computeNextClientIdForName = async (clientName) => {
         }
     }
 
-    return String(maxInBucket !== null ? maxInBucket + 1 : base);
+    return formatClientId(maxInBucket !== null ? maxInBucket + 1 : base);
 };
 
 const moveFileIntoFolder = (fileObj, targetDir) => {
@@ -94,6 +95,73 @@ const parseEmails = (input) => {
     return [];
 };
 
+const parseBankDetailsPayload = (body = {}, existing = {}) => {
+    let parsedObj = {};
+    if (body.bankDetails !== undefined) {
+        if (typeof body.bankDetails === 'string') {
+            try {
+                parsedObj = JSON.parse(body.bankDetails) || {};
+            } catch (e) {
+                parsedObj = {};
+            }
+        } else if (body.bankDetails && typeof body.bankDetails === 'object') {
+            parsedObj = body.bankDetails;
+        }
+    }
+
+    const pick = (flatKey, nestedKey, upper = false) => {
+        const raw = body[flatKey] !== undefined ? body[flatKey] : parsedObj[nestedKey];
+        if (raw === undefined) return existing?.[nestedKey] || '';
+        const cleaned = String(raw || '').trim();
+        return upper ? cleaned.toUpperCase() : cleaned;
+    };
+
+    return {
+        accountHolderName: pick('accountHolderName', 'accountHolderName'),
+        accountNumber: pick('accountNumber', 'accountNumber'),
+        ifscCode: pick('ifscCode', 'ifscCode', true),
+        bankName: pick('bankName', 'bankName'),
+        bankAddress: pick('bankAddress', 'bankAddress'),
+    };
+};
+
+const parseOpeningBalancePayload = (body = {}, existing = {}) => {
+    let parsedObj = {};
+    if (body.openingBalance !== undefined) {
+        if (typeof body.openingBalance === 'string') {
+            try {
+                parsedObj = JSON.parse(body.openingBalance) || {};
+            } catch (e) {
+                parsedObj = {};
+            }
+        } else if (body.openingBalance && typeof body.openingBalance === 'object') {
+            parsedObj = body.openingBalance;
+        }
+    }
+
+    const rawAmount = body.openingBalanceAmount !== undefined ? body.openingBalanceAmount : parsedObj.amount;
+    let amount = existing?.amount || 0;
+    if (rawAmount !== undefined) {
+        if (rawAmount === '' || rawAmount === null) {
+            amount = 0;
+        } else {
+            const num = Number(rawAmount);
+            amount = Number.isFinite(num) ? num : 0;
+        }
+    }
+
+    const rawType = body.openingBalanceType !== undefined ? body.openingBalanceType : parsedObj.type;
+    let type = existing?.type || '';
+    if (rawType !== undefined) {
+        const cleaned = String(rawType).trim();
+        if (/^cr$/i.test(cleaned)) type = 'Cr';
+        else if (/^dr$/i.test(cleaned)) type = 'Dr';
+        else type = cleaned;
+    }
+
+    return { amount, type };
+};
+
 const storeClientMaster = async (req, res) => {
     try {
         console.log('Incoming Client Master data:', req.body);
@@ -102,6 +170,8 @@ const storeClientMaster = async (req, res) => {
         const {
             clientName,
             refNo,
+            clientGroup,
+            group,
             email,
             emails,
             contactPersonName,
@@ -111,6 +181,7 @@ const storeClientMaster = async (req, res) => {
             gstNo,
             msmeNo,
             pincode,
+            district,
             state,
             contactNumbers
         } = req.body;
@@ -153,7 +224,9 @@ const storeClientMaster = async (req, res) => {
         };
         if (files) {
             collectFile(files.gstCert, 'GST');
+            collectFile(files.panCert, 'PAN');
             collectFile(files.msmeCert, 'MSME');
+            collectFile(files.bankPhoto, 'BANK');
         }
 
         const buildDocumentsForFolder = (folder, dirPath) =>
@@ -169,7 +242,7 @@ const storeClientMaster = async (req, res) => {
         for (let attempt = 0; attempt < maxRetries; attempt++) {
             if (attempt > 0) {
                 const nextNum = parseInt(generatedClientId, 10) + 1;
-                const nextClientId = String(nextNum);
+                const nextClientId = formatClientId(nextNum);
                 const nextFolder = buildClientFolderName(nextClientId, clientName);
                 const nextDir = path.join(activeClientRoot, nextFolder);
                 if (fs.existsSync(targetDir) && path.resolve(targetDir) !== path.resolve(nextDir)) {
@@ -189,12 +262,15 @@ const storeClientMaster = async (req, res) => {
                 targetDir = nextDir;
             }
 
+            const resolvedGroup = clientGroup !== undefined ? clientGroup : group;
+
             record = new ClientMaster({
                 clientId: generatedClientId,
                 clientName: String(clientName).trim(),
                 folderName,
                 storagePath: `/uploads/client_master/${folderName}`,
                 refNo: refNo || generatedClientId,
+                clientGroup: resolvedGroup ? String(resolvedGroup).trim() : '',
                 email: finalEmails[0] || primaryEmail || '',
                 emails: finalEmails,
                 contactPerson: {
@@ -204,10 +280,13 @@ const storeClientMaster = async (req, res) => {
                 panCard,
                 clientAddress,
                 pincode,
+                district: district ? String(district).trim() : '',
                 state,
                 contactNumbers: parseContactNumbers(contactNumbers),
                 gstNo,
                 msmeNo,
+                bankDetails: parseBankDetailsPayload(req.body),
+                openingBalance: parseOpeningBalancePayload(req.body),
                 documents: buildDocumentsForFolder(folderName, targetDir)
             });
 
@@ -265,7 +344,7 @@ const updateClientMaster = async (req, res) => {
         if (!oldRecord) return res.status(404).json({ success: false, message: 'Client not found' });
 
         const {
-            clientName, refNo, email, emails, contactPersonName, contactPersonPhone, panCard, clientAddress, gstNo, msmeNo, pincode, state, contactNumbers
+            clientName, refNo, clientGroup, group, email, emails, contactPersonName, contactPersonPhone, panCard, clientAddress, gstNo, msmeNo, pincode, district, state, contactNumbers
         } = req.body;
         const files = req.files;
 
@@ -313,6 +392,10 @@ const updateClientMaster = async (req, res) => {
         oldRecord.folderName = newFolderName;
         oldRecord.storagePath = `/uploads/client_master/${newFolderName}`;
         if (refNo !== undefined) oldRecord.refNo = refNo;
+        if (clientGroup !== undefined || group !== undefined) {
+            const resolvedGroup = clientGroup !== undefined ? clientGroup : group;
+            oldRecord.clientGroup = resolvedGroup ? String(resolvedGroup).trim() : '';
+        }
 
         // Update emails - prefer new emails array, fall back to single email field
         if (emails !== undefined) {
@@ -349,12 +432,44 @@ const updateClientMaster = async (req, res) => {
         if (panCard !== undefined) oldRecord.panCard = panCard;
         if (clientAddress !== undefined) oldRecord.clientAddress = clientAddress;
         if (pincode !== undefined) oldRecord.pincode = pincode;
+        if (district !== undefined) oldRecord.district = district ? String(district).trim() : '';
         if (state !== undefined) oldRecord.state = state;
         if (contactNumbers !== undefined) oldRecord.contactNumbers = parseContactNumbers(contactNumbers);
         if (gstNo !== undefined) oldRecord.gstNo = gstNo;
         if (msmeNo !== undefined) oldRecord.msmeNo = msmeNo;
+        if (
+            req.body.bankDetails !== undefined ||
+            req.body.accountHolderName !== undefined ||
+            req.body.accountNumber !== undefined ||
+            req.body.ifscCode !== undefined ||
+            req.body.bankName !== undefined ||
+            req.body.bankAddress !== undefined
+        ) {
+            oldRecord.bankDetails = parseBankDetailsPayload(req.body, oldRecord.bankDetails || {});
+        }
+        if (
+            req.body.openingBalance !== undefined ||
+            req.body.openingBalanceAmount !== undefined ||
+            req.body.openingBalanceType !== undefined
+        ) {
+            oldRecord.openingBalance = parseOpeningBalancePayload(req.body, oldRecord.openingBalance || {});
+        }
 
-        // Existing docs update paths
+        // Existing docs update paths & optional removals from edit form
+        let removedTypes = [];
+        if (req.body.removedDocTypes) {
+            try {
+                const parsedRemoved = typeof req.body.removedDocTypes === 'string'
+                    ? JSON.parse(req.body.removedDocTypes)
+                    : req.body.removedDocTypes;
+                if (Array.isArray(parsedRemoved)) {
+                    removedTypes = parsedRemoved.map(t => String(t).toUpperCase().trim());
+                }
+            } catch (e) {}
+        }
+        if (removedTypes.length > 0) {
+            oldRecord.documents = oldRecord.documents.filter(d => !removedTypes.includes(String(d.type || '').toUpperCase()));
+        }
         oldRecord.documents = oldRecord.documents.map(doc => updateUrlPath(doc));
 
         // New files (ensure relocated into canonical newDir if Multer used an earlier name)
@@ -371,7 +486,9 @@ const updateClientMaster = async (req, res) => {
                 });
             };
             if (files.gstCert) processFile(files.gstCert, 'GST');
+            if (files.panCert) processFile(files.panCert, 'PAN');
             if (files.msmeCert) processFile(files.msmeCert, 'MSME');
+            if (files.bankPhoto) processFile(files.bankPhoto, 'BANK');
         }
 
         await oldRecord.save();

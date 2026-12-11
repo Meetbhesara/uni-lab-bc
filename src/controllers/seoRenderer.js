@@ -6,6 +6,8 @@
 
 const Product = require('../models/Product');
 const mongoose = require('mongoose');
+const { fuzzySearchProductsList, findBestFuzzyProduct } = require('../utils/fuzzyProductSearch');
+const { resolveLegacySlug } = require('../utils/legacySlugRedirects');
 
 const escapeHtml = (unsafe) => {
     if (!unsafe) return '';
@@ -37,16 +39,118 @@ const resolveCategorySlug = (rawCategory) => {
     return lower.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 };
 
-const renderBasicSeoPage = ({ title, description, canonical, heading, bodyHtml, schema }) => `<!doctype html>
+const PAN_INDIA_CITIES = 'Delhi NCR, Mumbai, Pune, Bengaluru, Chennai, Hyderabad, Kolkata, Ahmedabad & across India';
+
+const STANDARD_MATCHERS = [
+    { pattern: /ctm|compression\s*testing|cube\s*mould|cube\s*curing|flexural|beam\s*mould|rebound\s*hammer|permeability/i, badges: ['IS:516', 'IS:14858', 'IS:10086', 'ASTM C39'] },
+    { pattern: /slump|flow\s*table|l\s*box|u\s*box|tamping|temping|vibrat/i, badges: ['IS:7320', 'IS:1199', 'IS:9103', 'ASTM C143'] },
+    { pattern: /vicat|le[\s-]*chatelier|le[\s-]*chtler/i, badges: ['IS:4031', 'IS:5513', 'IS:5514'] },
+    { pattern: /los\s*angeles|lose\s*angeles|abrasion|impact|impect|crushing|flakiness|elongation|sieve|seive|bulk\s*density/i, badges: ['IS:2386 (Parts 1–4)', 'IS:383', 'IS:460', 'BS:812'] },
+    { pattern: /cbr|proctor|direct\s*shear|consolidation|consoildation|liquid\s*limit|plastic\s*limit|core\s*cutter|sand\s*pouring|sandpouring|pycnometer|moisture\s*meter|ucs|auger|hydrometer|mud\s*balance/i, badges: ['IS:2720', 'IS:9259', 'ASTM D1883', 'ASTM D1557'] },
+    { pattern: /bitumen|penetrometer|penetro\s*meter|ductility|ring\s*and\s*ball|softening|marshall|viscosity|viscometer|ignition\s*oven|elastic\s*recovery|eleastic\s*recovery|extractor/i, badges: ['IS:1203', 'IS:1205', 'IS:1208', 'ASTM D5 / D36 / D6927'] },
+    { pattern: /auto\s*level|theodolite|thedolight|total\s*station|prism|prisem|pricem|staff|measuring\s*tape|mesuring\s*tape|cable\s*locator|rodo\s*meter|vernier|micrometer|depth\s*gauge/i, badges: ['Survey & Measuring Instrument'] },
+    { pattern: /helmet|safety|safty|gum\s*boot|gloves|barricade|first\s*aid/i, badges: ['Site Safety & PPE'] },
+];
+
+const CATEGORY_FALLBACK_STANDARDS = {
+    'CEMENT,CONCRETE & AGGREGAT TESTING EQUIPMENT': ['IS:516', 'IS:2386', 'IS:4031', 'ASTM C39'],
+    'SOIL TESTING EQUIPMENT': ['IS:2720', 'IS:9259', 'ASTM D1883'],
+    'BITUMIN TESTING EQUPMENT': ['IS:1203', 'IS:1205', 'IS:1208', 'ASTM D6927'],
+    'SURVEY & MEASURING INSTRUMENT': ['Precision Survey & Measuring'],
+    'Construction Machinery': ['Heavy-Duty Construction Use'],
+    'SAFETY PRODUCTS': ['Site Safety & PPE'],
+};
+
+const getProductStandards = (product) => {
+    if (!product) return ['IS / ASTM / BS Compliant'];
+    const haystack = `${product.name || ''} ${product.description || ''} ${(product.alternativeNames || []).join(' ')}`;
+    for (const entry of STANDARD_MATCHERS) {
+        if (entry.pattern.test(haystack)) return entry.badges;
+    }
+    return CATEGORY_FALLBACK_STANDARDS[product.category] || ['IS / ASTM / BS Compliant'];
+};
+
+const resolveMediaUrl = (rawUrl) => {
+    if (!rawUrl) return '';
+    const trimmed = String(rawUrl).trim();
+    if (!trimmed) return '';
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    return `https://uecivil.com${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`;
+};
+
+const INDIA_SHIPPING_DETAILS = {
+    "@type": "OfferShippingDetails",
+    "shippingDestination": {
+        "@type": "DefinedRegion",
+        "addressCountry": "IN"
+    },
+    "deliveryTime": {
+        "@type": "ShippingDeliveryTime",
+        "handlingTime": { "@type": "QuantitativeValue", "minValue": 1, "maxValue": 3, "unitCode": "DAY" },
+        "transitTime": { "@type": "QuantitativeValue", "minValue": 3, "maxValue": 7, "unitCode": "DAY" }
+    }
+};
+
+const buildProductOfferSchema = (product, canonical) => {
+    const startPrice = Number(product.sellingPriceStart) > 0 ? Number(product.sellingPriceStart) : 0;
+    const endPrice = Number(product.sellingPriceEnd) > 0 ? Number(product.sellingPriceEnd) : 0;
+
+    const baseOffer = {
+        "url": canonical,
+        "priceCurrency": "INR",
+        "availability": "https://schema.org/InStock",
+        "itemCondition": "https://schema.org/NewCondition",
+        "areaServed": {
+            "@type": "Country",
+            "name": "India"
+        },
+        "shippingDetails": INDIA_SHIPPING_DETAILS,
+        "seller": {
+            "@type": "Organization",
+            "name": "Unique Engineering & Survey",
+            "url": "https://uecivil.com",
+            "telephone": "+919099160391"
+        }
+    };
+
+    if (startPrice > 0 && endPrice > startPrice) {
+        return {
+            "@type": "AggregateOffer",
+            ...baseOffer,
+            "lowPrice": startPrice,
+            "highPrice": endPrice,
+            "offerCount": 1
+        };
+    }
+
+    if (startPrice > 0) {
+        return {
+            "@type": "Offer",
+            ...baseOffer,
+            "price": startPrice
+        };
+    }
+
+    return {
+        "@type": "Offer",
+        ...baseOffer
+    };
+};
+
+const renderBasicSeoPage = ({ title, description, canonical, heading, bodyHtml, schema, geoRegion = 'IN-GJ', geoPlacename = 'Ahmedabad, Gujarat, India' }) => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtml(title)}</title>
   <meta name="description" content="${escapeHtml(description)}" />
+  <meta name="geo.region" content="${escapeHtml(geoRegion)}" />
+  <meta name="geo.placename" content="${escapeHtml(geoPlacename)}" />
   <link rel="canonical" href="${escapeHtml(canonical)}" />
+  <link rel="alternate" hreflang="en-IN" href="${escapeHtml(canonical)}" />
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
   <meta property="og:type" content="website" />
+  <meta property="og:locale" content="en_IN" />
   <meta property="og:title" content="${escapeHtml(title)}" />
   <meta property="og:description" content="${escapeHtml(description)}" />
   <meta property="og:image" content="https://uecivil.com/pwa-512x512.png" />
@@ -70,7 +174,7 @@ ${JSON.stringify(schema, null, 2)}
   </header>
   <main>${bodyHtml}</main>
   <footer style="margin-top:40px;padding-top:16px;border-top:1px solid #e2e8f0;font-size:13px;color:#64748b;">
-    <p>Unique Engineering &amp; Survey — A-206, Infinity Tower, Nr. Ramada Hotel, Prahladnagar, Ahmedabad 380015, Gujarat | +91 90991 60391 | info@uecivil.com</p>
+    <p>Unique Engineering &amp; Survey — A-206, Infinity Tower, Nr. Ramada Hotel, Prahladnagar, Ahmedabad 380015, Gujarat | PAN India Supply | +91 90991 60391 | info@uecivil.com</p>
   </footer>
   <div id="root"></div>
 </body>
@@ -108,8 +212,16 @@ async function renderProductPage(identifier, res) {
             product = await Product.findOne({ slug: identifier.toLowerCase().trim() }).lean();
         }
 
+        // Explicit 301 redirect for cleaned legacy misspelled slugs
         if (!product) {
-            const escaped = identifier.replace(/[-]/g, ' ');
+            const targetSlug = resolveLegacySlug(identifier);
+            if (targetSlug) {
+                return res.redirect(301, `https://uecivil.com/products/${encodeURIComponent(targetSlug)}`);
+            }
+        }
+
+        if (!product) {
+            const escaped = identifier.replace(/[-]/g, ' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             product = await Product.findOne({
                 $or: [
                     { name: { $regex: escaped, $options: 'i' } },
@@ -118,35 +230,52 @@ async function renderProductPage(identifier, res) {
             }).lean();
         }
 
+        // Fuzzy slug/title fallback for Googlebot & misspelled product URLs
+        if (!product) {
+            const candidateProducts = await Product.find(
+                { category: { $exists: true, $type: 'string', $nin: ['', 'undefined', 'null'] } },
+                '_id name slug category alternativeNames description details'
+            ).lean();
+            const fuzzyMatch = findBestFuzzyProduct(candidateProducts, identifier, { minScore: 0.52 });
+            if (fuzzyMatch && fuzzyMatch.product) {
+                const targetSlug = fuzzyMatch.product.slug || fuzzyMatch.product._id;
+                return res.redirect(301, `https://uecivil.com/products/${encodeURIComponent(String(targetSlug))}`);
+            }
+        }
+
         if (!product) {
             return res.status(404).send(`<!DOCTYPE html><html><head><title>Product Not Found | uecivil.com</title></head><body><h1>Product Not Found</h1><p><a href="/products">Browse all products</a></p></body></html>`);
         }
 
-        const altNames = Array.isArray(product.alternativeNames) ? product.alternativeNames.filter(Boolean) : [];
+        const altNames = Array.isArray(product.alternativeNames) ? product.alternativeNames.filter(Boolean).map(n => String(n).trim()).filter(Boolean) : [];
         const altNamesStr = altNames.length > 0 ? ` (${altNames.slice(0, 2).join(', ')})` : '';
         const altAlsoKnown = altNames.length > 0 ? ` [Also known as: ${altNames.join(', ')}]` : '';
+        const productStandards = getProductStandards(product);
+        const standardsText = productStandards.join(', ');
 
-        const title = `${product.name}${altNamesStr} - Price, Manufacturer & Supplier Ahmedabad | Unique Engineering — uecivil.com`;
-        const description = `Buy ${product.name}${altAlsoKnown} at best price from Unique Engineering, Ahmedabad. Certified ISI/ASTM standards, warranty, calibration & PAN India delivery. Call +91 90991 60391 | uecivil.com`;
+        const title = `${product.name.trim()}${altNamesStr} - Price, Manufacturer & Supplier in India | Unique Engineering — uecivil.com`;
+        const description = `Buy ${product.name.trim()}${altAlsoKnown} at best price across India (${PAN_INDIA_CITIES}) from Unique Engineering. Quality equipment with GST invoice, warranty & calibration support. Call +91 90991 60391 | uecivil.com`;
         const canonical = `https://uecivil.com/products/${product.slug || product._id}`;
         const image = product.localImages?.[0]
             ? `https://uecivil.com${product.localImages[0]}`
             : (product.images?.[0] || 'https://uecivil.com/pwa-512x512.png');
 
         const keywords = [
-            product.name,
-            `${product.name} price`,
-            `${product.name} manufacturer`,
-            `${product.name} supplier ahmedabad`,
-            `${product.name} gujarat`,
-            `${product.name} india`,
+            product.name.trim(),
+            `${product.name.trim()} price in india`,
+            `${product.name.trim()} price`,
+            `${product.name.trim()} manufacturer india`,
+            `${product.name.trim()} supplier india`,
+            `${product.name.trim()} delhi mumbai bangalore chennai hyderabad pune`,
+            `${product.name.trim()} gujarat ahmedabad`,
             ...altNames,
+            ...productStandards,
             product.category,
             'Unique Engineering',
             'Unique Lab Instruments',
             'uecivil',
-            'civil lab testing equipment ahmedabad',
-            'buy lab testing equipment gujarat'
+            'civil lab testing equipment india',
+            'buy lab testing equipment pan india'
         ].filter(Boolean).join(', ');
 
         // Parse specifications
@@ -169,35 +298,20 @@ async function renderProductPage(identifier, res) {
 
         const productFaqs = [
             {
-                q: `What is ${product.name} used for in civil engineering?`,
-                a: product.description || `${product.name} is a precision ${product.category || 'civil engineering testing'} instrument supplied by Unique Engineering & Survey for quality control laboratories, construction sites, and infrastructure projects.`
+                q: `What is ${product.name.trim()} used for in civil engineering?`,
+                a: product.description || `${product.name.trim()} (${standardsText}) is a precision ${product.category || 'civil engineering testing'} instrument supplied across India by Unique Engineering & Survey for quality control laboratories, RMC plants, construction sites, and infrastructure projects.`
             },
             {
-                q: `Does ${product.name} include warranty and calibration support?`,
-                a: `Yes. ${product.name} from Unique Engineering & Survey (uecivil.com) is supplied to applicable IS, BS, and ASTM standards with manufacturer warranty and calibration certificate support across Ahmedabad, Gujarat, and PAN India.`
+                q: `Does ${product.name.trim()} comply with IS/ASTM standards and come with calibration & PAN-India delivery?`,
+                a: `Yes. ${product.name.trim()} from Unique Engineering & Survey (uecivil.com) complies with ${standardsText}, includes manufacturer warranty, GST invoice, optional NABL calibration certificate support, and fast freight/courier dispatch across ${PAN_INDIA_CITIES}.`
             },
             {
-                q: `How can I get the best price and quotation for ${product.name}?`,
-                a: `Request an instant quotation online at ${canonical}, call or WhatsApp +91 90991 60391, or email info@uecivil.com for technical datasheets and dispatch timelines.`
+                q: `How can I get the best price and quotation for ${product.name.trim()} in India?`,
+                a: `Request an instant quotation online at ${canonical}, call or WhatsApp +91 90991 60391, or email info@uecivil.com for technical datasheets and PAN-India dispatch timelines.`
             }
         ];
 
-        const offerObj = {
-            "@type": "Offer",
-            "url": canonical,
-            "priceCurrency": "INR",
-            "availability": "https://schema.org/InStock",
-            "itemCondition": "https://schema.org/NewCondition",
-            "seller": {
-                "@type": "Organization",
-                "name": "Unique Engineering & Survey",
-                "url": "https://uecivil.com",
-                "telephone": "+919099160391"
-            }
-        };
-        if (Number(product.sellingPriceStart) > 0) {
-            offerObj.price = Number(product.sellingPriceStart);
-        }
+        const offerObj = buildProductOfferSchema(product, canonical);
 
         const cleanCategory = (product.category && !['undefined', 'null'].includes(String(product.category).trim().toLowerCase()))
             ? String(product.category).trim()
@@ -211,19 +325,42 @@ async function renderProductPage(identifier, res) {
         ];
         if (cleanCategory && categorySlug) {
             breadcrumbItems.push({ "@type": "ListItem", "position": 3, "name": cleanCategory, "item": categoryUrl });
-            breadcrumbItems.push({ "@type": "ListItem", "position": 4, "name": product.name, "item": canonical });
+            breadcrumbItems.push({ "@type": "ListItem", "position": 4, "name": product.name.trim(), "item": canonical });
         } else {
-            breadcrumbItems.push({ "@type": "ListItem", "position": 3, "name": product.name, "item": canonical });
+            breadcrumbItems.push({ "@type": "ListItem", "position": 3, "name": product.name.trim(), "item": canonical });
         }
 
-        // Schema.org JSON-LD for Google Rich Results & AI Answer Engines
+        const videoObjects = [
+            ...(Array.isArray(product.localVideos) ? product.localVideos : [])
+                .filter(Boolean)
+                .map((vPath, idx) => ({
+                    "@type": "VideoObject",
+                    "name": `${product.name.trim()} Demo Video ${idx + 1}`,
+                    "description": product.description || `${product.name.trim()} product demonstration by Unique Engineering, India`,
+                    "thumbnailUrl": image,
+                    "contentUrl": resolveMediaUrl(vPath),
+                    "uploadDate": (product.createdAt ? new Date(product.createdAt) : new Date()).toISOString()
+                })),
+            ...(Array.isArray(product.videoLinks) ? product.videoLinks : [])
+                .filter(v => v && String(v).trim())
+                .map((vUrl, idx) => ({
+                    "@type": "VideoObject",
+                    "name": `${product.name.trim()} Video ${idx + 1}`,
+                    "description": product.description || `${product.name.trim()} product demonstration by Unique Engineering, India`,
+                    "thumbnailUrl": image,
+                    "embedUrl": String(vUrl).trim(),
+                    "uploadDate": (product.createdAt ? new Date(product.createdAt) : new Date()).toISOString()
+                }))
+        ];
+
+        // Schema.org JSON-LD for Google AI & Rich Snippets
         const schema = {
             "@context": "https://schema.org",
             "@graph": [
                 {
                     "@type": "Product",
                     "@id": `${canonical}#product`,
-                    "name": product.name,
+                    "name": product.name.trim(),
                     "sku": String(product._id),
                     "mpn": product.slug || String(product._id),
                     ...(altNames.length > 0 ? { "alternateName": altNames } : {}),
@@ -257,7 +394,8 @@ async function renderProductPage(identifier, res) {
                             "text": f.a
                         }
                     }))
-                }
+                },
+                ...videoObjects
             ]
         };
 
@@ -269,11 +407,15 @@ async function renderProductPage(identifier, res) {
   <title>${escapeHtml(title)}</title>
   <meta name="description" content="${escapeHtml(description)}" />
   <meta name="keywords" content="${escapeHtml(keywords)}" />
+  <meta name="geo.region" content="IN" />
+  <meta name="geo.placename" content="India" />
   <link rel="canonical" href="${canonical}" />
+  <link rel="alternate" hreflang="en-IN" href="${canonical}" />
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
 
   <!-- Open Graph / WhatsApp Preview -->
   <meta property="og:type" content="product" />
+  <meta property="og:locale" content="en_IN" />
   <meta property="og:title" content="${escapeHtml(title)}" />
   <meta property="og:description" content="${escapeHtml(description)}" />
   <meta property="og:image" content="${image}" />
@@ -307,15 +449,15 @@ ${JSON.stringify(schema, null, 2)}
   <main>
     <div style="display:flex;gap:24px;flex-wrap:wrap;margin-bottom:32px;">
       <div style="flex:1;min-width:280px;">
-        <img src="${image}" alt="${escapeHtml(product.name)}" style="width:100%;max-height:400px;object-fit:contain;background:#f8fafc;border-radius:12px;border:1px solid #e2e8f0;" />
+        <img src="${image}" alt="${escapeHtml(product.name.trim())} - Unique Engineering India" style="width:100%;max-height:400px;object-fit:contain;background:#f8fafc;border-radius:12px;border:1px solid #e2e8f0;" />
       </div>
       <div style="flex:1.2;min-width:280px;">
         <h2 style="font-size:20px;color:#0f172a;">Description</h2>
-        <p style="color:#475569;font-size:15px;">${escapeHtml(product.description || 'Civil engineering laboratory testing instrument engineered for precision, durability, and compliance with national/international testing standards.')}</p>
-        
+        <p style="color:#475569;font-size:15px;">${escapeHtml(product.description || 'Civil engineering laboratory testing instrument engineered for precision, durability, and compliance with IS, BS, and ASTM testing standards across India.')}</p>
         <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:16px;margin:16px 0;">
-          <p style="margin:0;color:#166534;font-weight:700;font-size:14px;">✓ Certified Standards Compliance</p>
-          <p style="margin:4px 0 0;color:#15803d;font-size:13px;">PAN India Delivery · Calibration Certificates Available · Direct Manufacturer Inquiries</p>
+          <p style="margin:0;color:#166534;font-weight:700;font-size:14px;">✓ PAN-India Delivery &amp; Support</p>
+          <p style="margin:6px 0 0;color:#15803d;font-size:13px;"><strong>PAN-India Delivery:</strong> Fast freight &amp; courier dispatch across ${escapeHtml(PAN_INDIA_CITIES)}.</p>
+          <p style="margin:4px 0 0;color:#15803d;font-size:13px;">GST Invoice · Manufacturer Warranty · Calibration Support</p>
           <p style="margin:8px 0 0;font-size:14px;"><strong>Contact:</strong> +91 90991 60391 | <a href="mailto:info@uecivil.com">info@uecivil.com</a></p>
         </div>
       </div>
@@ -361,14 +503,14 @@ async function renderProductsIndexPage(categorySlug, res) {
         if (meta) {
             query.category = meta.dbMatch;
         }
-        const products = await Product.find(query, '_id name slug category').sort({ createdAt: -1 }).limit(120).lean();
+        const products = await Product.find(query, '_id name slug category').sort({ createdAt: -1 }).limit(500).lean();
 
         const title = meta
-            ? `${meta.title} | Unique Engineering — uecivil.com`
-            : 'Civil Engineering Lab Testing Instruments & Survey Equipment | Unique Engineering — uecivil.com';
+            ? `${meta.title} Manufacturer & Supplier in India | Unique Engineering — uecivil.com`
+            : 'Civil Engineering Lab Testing Instruments & Survey Equipment India | Unique Engineering — uecivil.com';
         const description = meta
-            ? `Explore certified ${meta.title} from Unique Engineering & Survey, Ahmedabad. IS/ASTM compliant instruments with calibration support and PAN India delivery.`
-            : 'Browse Compression Testing Machines, Concrete, Soil, Aggregate & Bitumen Lab Testing Equipment, Auto Levels, Total Stations and Construction Machinery at uecivil.com.';
+            ? `Buy certified ${meta.title} across India (${PAN_INDIA_CITIES}) from Unique Engineering. IS/ASTM compliant instruments with warranty, GST invoice & NABL calibration support.`
+            : `Browse Compression Testing Machines, Concrete, Soil, Aggregate & Bitumen Lab Testing Equipment, Auto Levels, Total Stations and Construction Machinery with PAN-India delivery (${PAN_INDIA_CITIES}) at uecivil.com.`;
         const canonical = meta ? `https://uecivil.com/products?category=${categorySlug}` : 'https://uecivil.com/products';
 
         const listHtml = products.map(p => {
@@ -376,18 +518,30 @@ async function renderProductsIndexPage(categorySlug, res) {
             return `<li><a href="https://uecivil.com/products/${escapeHtml(slug)}">${escapeHtml(p.name)}</a>${p.category ? ` (${escapeHtml(p.category)})` : ''}</li>`;
         }).join('\n    ');
 
+        const panIndiaBanner = `
+<section style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:14px;margin:16px 0;">
+  <p style="margin:0;color:#166534;font-weight:700;">PAN-India Supply &amp; IS / BS / ASTM Standards Compliance</p>
+  <p style="margin:6px 0 0;color:#15803d;font-size:14px;">Dispatched from Ahmedabad across ${escapeHtml(PAN_INDIA_CITIES)}. All instruments include GST invoice, manufacturer warranty, and optional NABL calibration certificates.</p>
+</section>`;
+
         const html = renderBasicSeoPage({
             title,
             description,
             canonical,
-            heading: meta ? meta.title : 'Civil Lab Testing Instruments & Survey Equipment',
-            bodyHtml: `<p>${escapeHtml(description)}</p><ul>${listHtml}</ul>`,
+            heading: meta ? `${meta.title} — India` : 'Civil Lab Testing Instruments & Survey Equipment — India',
+            bodyHtml: `<p>${escapeHtml(description)}</p>${panIndiaBanner}<ul>${listHtml}</ul>`,
+            geoRegion: 'IN',
+            geoPlacename: 'India',
             schema: {
                 "@context": "https://schema.org",
                 "@type": "CollectionPage",
                 "name": title,
                 "url": canonical,
-                "description": description
+                "description": description,
+                "areaServed": {
+                    "@type": "Country",
+                    "name": "India"
+                }
             }
         });
         res.set('Content-Type', 'text/html; charset=utf-8');
@@ -396,6 +550,76 @@ async function renderProductsIndexPage(categorySlug, res) {
     } catch (err) {
         console.error('Error in renderProductsIndexPage:', err);
         return res.status(500).send('Error rendering products page');
+    }
+}
+
+/**
+ * Fuzzy Search SSR Page for Googlebot Sitelinks SearchAction (/products?search=...)
+ */
+async function renderProductsSearchPage(searchQuery, categorySlug, res) {
+    try {
+        const meta = categorySlug ? CATEGORY_META[categorySlug] : null;
+        const query = { category: { $exists: true, $type: 'string', $nin: ['', 'undefined', 'null'] } };
+        if (meta) {
+            query.category = meta.dbMatch;
+        }
+        const candidates = await Product.find(
+            query,
+            '_id name slug category alternativeNames description details localImages images sellingPriceStart'
+        ).sort({ createdAt: -1 }).lean();
+
+        const ranked = fuzzySearchProductsList(candidates, searchQuery, { limit: 25, minScore: 0.42 });
+        const cleanQuery = String(searchQuery || '').trim();
+        const canonical = meta ? `https://uecivil.com/products?category=${categorySlug}` : 'https://uecivil.com/products';
+
+        const title = `${cleanQuery} — Civil Lab & Survey Equipment India | Unique Engineering — uecivil.com`;
+        const description = ranked.length > 0
+            ? `Found ${ranked.length} matching products for "${cleanQuery}" from Unique Engineering, India: ${ranked.slice(0, 4).map(r => r.product.name.trim()).join(', ')}. PAN-India delivery & GST invoice.`
+            : `Browse civil engineering lab testing instruments & survey equipment across India at uecivil.com.`;
+
+        const listHtml = ranked.length > 0
+            ? `<ul>${ranked.map(({ product }) => {
+                const slug = product.slug || product._id;
+                const alts = Array.isArray(product.alternativeNames) && product.alternativeNames.filter(Boolean).length > 0
+                    ? ` — Also known as: ${escapeHtml(product.alternativeNames.filter(Boolean).join(', '))}`
+                    : '';
+                return `<li><a href="https://uecivil.com/products/${escapeHtml(slug)}"><strong>${escapeHtml(product.name.trim())}</strong></a>${product.category ? ` (${escapeHtml(product.category)})` : ''}${alts}</li>`;
+            }).join('\n')}</ul>`
+            : `<p>No exact match for "${escapeHtml(cleanQuery)}". <a href="https://uecivil.com/products">Browse all Civil Lab &amp; Survey Equipment</a>.</p>`;
+
+        const schema = {
+            "@context": "https://schema.org",
+            "@type": "SearchResultsPage",
+            "name": title,
+            "url": `https://uecivil.com/products?search=${encodeURIComponent(cleanQuery)}`,
+            "mainEntity": {
+                "@type": "ItemList",
+                "itemListElement": ranked.map(({ product }, idx) => ({
+                    "@type": "ListItem",
+                    "position": idx + 1,
+                    "name": product.name.trim(),
+                    "url": `https://uecivil.com/products/${product.slug || product._id}`
+                }))
+            }
+        };
+
+        const html = renderBasicSeoPage({
+            title,
+            description,
+            canonical,
+            heading: `Search Results for "${cleanQuery}" — India`,
+            bodyHtml: `<p>${escapeHtml(description)}</p>${listHtml}`,
+            geoRegion: 'IN',
+            geoPlacename: 'India',
+            schema
+        });
+
+        res.set('Content-Type', 'text/html; charset=utf-8');
+        res.set('Cache-Control', 'public, max-age=900');
+        return res.send(html);
+    } catch (err) {
+        console.error('Error in renderProductsSearchPage:', err);
+        return res.status(500).send('Error rendering product search results');
     }
 }
 
@@ -446,11 +670,15 @@ const handleBotSsr = async (req, res, next) => {
         return res.send(html);
     }
 
-    // 2. Products index & category query URLs (fix ?category=undefined)
+    // 2. Products index, fuzzy search (?search=), & category query URLs (fix ?category=undefined)
     if (/^\/(?:products|product)$/i.test(normalizedPath)) {
         const rawCat = req.query.category ? String(req.query.category).trim().toLowerCase() : '';
         if (rawCat === 'undefined' || rawCat === 'null') {
             return res.redirect(301, 'https://uecivil.com/products');
+        }
+        const searchQuery = req.query.search || req.query.q;
+        if (searchQuery && String(searchQuery).trim()) {
+            return renderProductsSearchPage(String(searchQuery).trim(), CATEGORY_META[rawCat] ? rawCat : '', res);
         }
         return renderProductsIndexPage(CATEGORY_META[rawCat] ? rawCat : '', res);
     }
@@ -524,6 +752,8 @@ const handleBotSsr = async (req, res, next) => {
             canonical: 'https://uecivil.com/guides',
             heading: 'Technical Engineering Guides & Standards',
             bodyHtml: `<ul>${Object.entries(GUIDE_PAGES_META).map(([slug, m]) => `<li><a href="https://uecivil.com/guides/${slug}">${escapeHtml(m.title)}</a> — ${escapeHtml(m.desc)}</li>`).join('')}</ul>`,
+            geoRegion: 'IN',
+            geoPlacename: 'India',
             schema: { "@context": "https://schema.org", "@type": "CollectionPage", "name": "Engineering Guides", "url": "https://uecivil.com/guides" }
         });
         res.set('Content-Type', 'text/html; charset=utf-8');
@@ -540,6 +770,8 @@ const handleBotSsr = async (req, res, next) => {
             canonical: `https://uecivil.com/guides/${slug}`,
             heading: g.title,
             bodyHtml: `<p>${escapeHtml(g.desc)}</p>`,
+            geoRegion: 'IN',
+            geoPlacename: 'India',
             schema: { "@context": "https://schema.org", "@type": "TechArticle", "headline": g.title, "description": g.desc, "url": `https://uecivil.com/guides/${slug}` }
         });
         res.set('Content-Type', 'text/html; charset=utf-8');
@@ -559,9 +791,11 @@ const handleBotSsr = async (req, res, next) => {
             heading: 'Contact Unique Engineering & Survey'
         },
         '/unique-lab-instruments': {
-            title: 'Unique Lab Instruments — Civil Engineering Testing Equipment | uecivil.com',
-            description: 'Explore Unique Lab Instruments catalog for concrete, soil, aggregate, bitumen testing equipment and survey instruments across Gujarat and India.',
-            heading: 'Unique Lab Instruments — Equipment Catalog'
+            title: 'Unique Lab Instruments — Civil Engineering Testing Equipment India | uecivil.com',
+            description: 'Explore Unique Lab Instruments catalog for concrete, soil, aggregate, bitumen testing equipment and survey instruments across India.',
+            heading: 'Unique Lab Instruments — Equipment Catalog India',
+            geoRegion: 'IN',
+            geoPlacename: 'India'
         }
     };
 
@@ -574,6 +808,8 @@ const handleBotSsr = async (req, res, next) => {
             canonical,
             heading: staticMeta.heading,
             bodyHtml: `<p>${escapeHtml(staticMeta.description)}</p>`,
+            geoRegion: staticMeta.geoRegion || 'IN-GJ',
+            geoPlacename: staticMeta.geoPlacename || 'Ahmedabad, Gujarat, India',
             schema: { "@context": "https://schema.org", "@type": "WebPage", "name": staticMeta.title, "url": canonical }
         });
         res.set('Content-Type', 'text/html; charset=utf-8');
