@@ -9,7 +9,8 @@ const {
     getClientIdRangeForName,
     formatClientId,
     resolveExistingClientFolder,
-    findMatchingClientFoldersForDeletion
+    findMatchingClientFoldersForDeletion,
+    renameOrMergeDirectory
 } = require('../utils/pathHelper');
 
 const getClientMasterStorageRoots = () => {
@@ -24,6 +25,19 @@ const getClientMasterStorageRoots = () => {
     const activeClientRoot = useNas ? nasClientRoot : localClientRoot;
 
     return { useNas, localClientRoot, nasClientRoot, activeClientRoot };
+};
+
+const getExistingClientRoots = (storagePath = '') => {
+    const { activeClientRoot, nasClientRoot, localClientRoot } = getClientMasterStorageRoots();
+    const storageParent = storagePath && path.basename(path.dirname(storagePath)).toLowerCase() === 'client_master'
+        ? path.dirname(storagePath)
+        : null;
+    const candidateRoots = Array.from(new Set(
+        [activeClientRoot, nasClientRoot, localClientRoot, '/volume1/myapp/client_master', storageParent]
+            .filter(Boolean)
+            .map(r => path.resolve(r))
+    )).filter(root => fs.existsSync(root));
+    return { activeClientRoot, candidateRoots };
 };
 
 const computeNextClientIdForName = async (clientName) => {
@@ -53,16 +67,22 @@ const moveFileIntoFolder = (fileObj, targetDir) => {
     const fileName = path.basename(fileObj.path);
     const destPath = path.join(targetDir, fileName);
 
-    if (path.resolve(currentDir) !== path.resolve(targetDir) && fs.existsSync(fileObj.path)) {
-        fs.renameSync(fileObj.path, destPath);
-        try {
-            if (fs.existsSync(currentDir) && fs.readdirSync(currentDir).length === 0) {
-                fs.rmdirSync(currentDir);
-            }
-        } catch (e) {}
-        return destPath;
+    if (path.resolve(currentDir) !== path.resolve(targetDir)) {
+        if (fs.existsSync(fileObj.path)) {
+            fs.renameSync(fileObj.path, destPath);
+            try {
+                if (fs.existsSync(currentDir) && fs.readdirSync(currentDir).length === 0) {
+                    fs.rmdirSync(currentDir);
+                }
+            } catch (e) {}
+            return destPath;
+        }
+        // Parent folder may have been renamed from oldFolder -> targetDir right before this call
+        if (fs.existsSync(destPath)) {
+            return destPath;
+        }
     }
-    return fileObj.path;
+    return fs.existsSync(destPath) ? destPath : fileObj.path;
 };
 
 const parseContactNumbers = (input) => {
@@ -349,42 +369,77 @@ const updateClientMaster = async (req, res) => {
         } = req.body;
         const files = req.files;
 
-        const { activeClientRoot } = getClientMasterStorageRoots();
+        const { activeClientRoot, candidateRoots } = getExistingClientRoots(oldRecord.storagePath);
         const effectiveClientName = (clientName !== undefined ? clientName : oldRecord.clientName) || '';
         const newFolderName = buildClientFolderName(oldRecord.clientId, effectiveClientName);
-        const existingResolvedDir = resolveExistingClientFolder(
+
+        const otherClients = await ClientMaster.find(
+            { _id: { $ne: _id } },
+            { clientId: 1, folderName: 1, clientName: 1 }
+        ).lean();
+
+        const oldFolderNameSet = new Set();
+        if (oldRecord.folderName) oldFolderNameSet.add(String(oldRecord.folderName).trim());
+        if (oldRecord.clientId) oldFolderNameSet.add(String(oldRecord.clientId).trim());
+
+        const resolvedActiveFallback = resolveExistingClientFolder(
             activeClientRoot,
             oldRecord.clientId,
             oldRecord.folderName || oldRecord.clientId
         );
-        const oldFolderName = path.basename(existingResolvedDir);
-        const newDir = path.join(activeClientRoot, newFolderName);
-
-        if (oldFolderName && oldFolderName !== newFolderName && fs.existsSync(existingResolvedDir)) {
-            if (fs.existsSync(newDir)) {
-                fs.readdirSync(existingResolvedDir).forEach(file => {
-                    const src = path.join(existingResolvedDir, file);
-                    const dest = path.join(newDir, file);
-                    if (!fs.existsSync(dest)) fs.renameSync(src, dest);
-                });
-                fs.rmSync(existingResolvedDir, { recursive: true, force: true });
-            } else {
-                fs.renameSync(existingResolvedDir, newDir);
-            }
-        } else if (!fs.existsSync(newDir)) {
-            fs.mkdirSync(newDir, { recursive: true });
+        if (resolvedActiveFallback) {
+            oldFolderNameSet.add(path.basename(resolvedActiveFallback));
         }
 
+        const newDir = path.join(activeClientRoot, newFolderName);
+        let renamedAny = false;
+
+        for (const rootDir of candidateRoots) {
+            const matchedDirs = findMatchingClientFoldersForDeletion(rootDir, oldRecord, otherClients);
+            for (const srcDir of matchedDirs) {
+                const srcBase = path.basename(srcDir);
+                oldFolderNameSet.add(srcBase);
+                const destDir = path.join(rootDir, newFolderName);
+                if (srcBase !== newFolderName) {
+                    renameOrMergeDirectory(srcDir, destDir);
+                    renamedAny = true;
+                    console.log(`[ClientMaster Update] Renamed client folder: ${srcDir} -> ${destDir}`);
+                }
+            }
+        }
+
+        if (!fs.existsSync(newDir)) {
+            if (fs.existsSync(resolvedActiveFallback) && path.basename(resolvedActiveFallback) !== newFolderName) {
+                renameOrMergeDirectory(resolvedActiveFallback, newDir);
+                renamedAny = true;
+                console.log(`[ClientMaster Update] Renamed fallback client folder: ${resolvedActiveFallback} -> ${newDir}`);
+            } else {
+                fs.mkdirSync(newDir, { recursive: true });
+            }
+        }
+
+        oldFolderNameSet.delete(newFolderName);
+        const oldFolderNamesToRewrite = Array.from(oldFolderNameSet).filter(Boolean);
+
+        const rewriteClientFolderRefs = (str) => {
+            if (!str || typeof str !== 'string') return str;
+            let updated = str;
+            for (const oldFolder of oldFolderNamesToRewrite) {
+                const variants = Array.from(new Set([oldFolder, encodeURIComponent(oldFolder)]));
+                for (const variant of variants) {
+                    if (!variant) continue;
+                    updated = updated
+                        .split(`/client_master/${variant}/`).join(`/client_master/${newFolderName}/`)
+                        .split(`\\client_master\\${variant}\\`).join(`\\client_master\\${newFolderName}\\`);
+                }
+            }
+            return updated;
+        };
+
         const updateUrlPath = (doc) => {
-            if (oldFolderName && oldFolderName !== newFolderName) {
-                if (doc.url) {
-                    doc.url = doc.url.replace(`/client_master/${oldFolderName}/`, `/client_master/${newFolderName}/`);
-                }
-                if (doc.path) {
-                    doc.path = doc.path
-                        .replace(`/client_master/${oldFolderName}/`, `/client_master/${newFolderName}/`)
-                        .replace(`\\client_master\\${oldFolderName}\\`, `\\client_master\\${newFolderName}\\`);
-                }
+            if (oldFolderNamesToRewrite.length > 0) {
+                if (doc.url) doc.url = rewriteClientFolderRefs(doc.url);
+                if (doc.path) doc.path = rewriteClientFolderRefs(doc.path);
             }
             return doc;
         };
@@ -494,30 +549,64 @@ const updateClientMaster = async (req, res) => {
 
         await oldRecord.save();
 
-        // Keep child SiteMaster document URLs/paths aligned if the client folder was renamed
-        if (oldFolderName && oldFolderName !== newFolderName) {
+        // Keep child SiteMaster & ScheduleMaster document URLs/paths aligned if the client folder was renamed
+        if (oldFolderNamesToRewrite.length > 0 || renamedAny) {
             const SiteMaster = require('../models/SiteMaster');
             const sites = await SiteMaster.find({ client: oldRecord._id });
             for (const site of sites) {
                 if (Array.isArray(site.documents) && site.documents.length > 0) {
                     let changed = false;
                     site.documents.forEach(doc => {
-                        if (doc.url && doc.url.includes(`/client_master/${oldFolderName}/`)) {
-                            doc.url = doc.url.replace(`/client_master/${oldFolderName}/`, `/client_master/${newFolderName}/`);
-                            changed = true;
+                        if (doc.url) {
+                            const nextUrl = rewriteClientFolderRefs(doc.url);
+                            if (nextUrl !== doc.url) {
+                                doc.url = nextUrl;
+                                changed = true;
+                            }
                         }
                         if (doc.path) {
-                            const updatedPath = doc.path
-                                .replace(`/client_master/${oldFolderName}/`, `/client_master/${newFolderName}/`)
-                                .replace(`\\client_master\\${oldFolderName}\\`, `\\client_master\\${newFolderName}\\`);
-                            if (updatedPath !== doc.path) {
-                                doc.path = updatedPath;
+                            const nextPath = rewriteClientFolderRefs(doc.path);
+                            if (nextPath !== doc.path) {
+                                doc.path = nextPath;
                                 changed = true;
                             }
                         }
                     });
                     if (changed) await site.save();
                 }
+            }
+
+            try {
+                const ScheduleMaster = require('../models/ScheduleMaster');
+                const schedules = await ScheduleMaster.find({ client: oldRecord._id });
+                const draftKeys = ['collectedFiles', 'convertedFiles', 'liningDrawFiles', 'esurveyWorkFiles', 'finalCheckingFiles', 'mailFiles'];
+                for (const sched of schedules) {
+                    let schedChanged = false;
+                    if (sched.proformaInvoicePdf) {
+                        const nextP = rewriteClientFolderRefs(sched.proformaInvoicePdf);
+                        if (nextP !== sched.proformaInvoicePdf) { sched.proformaInvoicePdf = nextP; schedChanged = true; }
+                    }
+                    if (sched.finalInvoicePdf) {
+                        const nextF = rewriteClientFolderRefs(sched.finalInvoicePdf);
+                        if (nextF !== sched.finalInvoicePdf) { sched.finalInvoicePdf = nextF; schedChanged = true; }
+                    }
+                    if (sched.draftingWorkFiles) {
+                        for (const dk of draftKeys) {
+                            const arr = sched.draftingWorkFiles[dk];
+                            if (Array.isArray(arr)) {
+                                arr.forEach(df => {
+                                    if (df && df.url) {
+                                        const nextDfUrl = rewriteClientFolderRefs(df.url);
+                                        if (nextDfUrl !== df.url) { df.url = nextDfUrl; schedChanged = true; }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    if (schedChanged) await sched.save();
+                }
+            } catch (schedErr) {
+                console.warn('[ClientMaster Update] Non-fatal ScheduleMaster URL sync error:', schedErr.message);
             }
         }
         broadcast('client-changed', { action: 'updated' });
@@ -591,16 +680,7 @@ const deleteClientMaster = async (req, res) => {
 
         // Delete physical client folder(s) across active/NAS/local client_master roots
         // Handles "<id>-<name>", "<id> - <name>", "<id> <name>", "<id>_<name>", "<id>", or "<name>"
-        const { activeClientRoot, nasClientRoot, localClientRoot } = getClientMasterStorageRoots();
-        const storageParent = record.storagePath && path.basename(path.dirname(record.storagePath)).toLowerCase() === 'client_master'
-            ? path.dirname(record.storagePath)
-            : null;
-
-        const candidateRoots = Array.from(new Set(
-            [activeClientRoot, nasClientRoot, localClientRoot, '/volume1/myapp/client_master', storageParent]
-                .filter(Boolean)
-                .map(r => path.resolve(r))
-        )).filter(root => fs.existsSync(root));
+        const { candidateRoots } = getExistingClientRoots(record.storagePath);
 
         const otherClients = await ClientMaster.find({}, { clientId: 1, folderName: 1, clientName: 1 }).lean();
         const deletedFolders = [];

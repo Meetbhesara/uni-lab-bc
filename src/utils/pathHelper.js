@@ -420,6 +420,93 @@ function resolveExistingEmployeeFolder(employeeMasterRoot, empId, preferredFolde
     return path.join(employeeMasterRoot, desired);
 }
 
+/**
+ * Recursively merges contents of srcDir into destDir, then removes srcDir.
+ */
+function mergeDirectoriesRecursive(srcDir, destDir) {
+    if (!fs.existsSync(destDir)) {
+        fs.mkdirSync(destDir, { recursive: true });
+    }
+    const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+    for (const entry of entries) {
+        const srcPath = path.join(srcDir, entry.name);
+        const destPath = path.join(destDir, entry.name);
+        if (entry.isDirectory()) {
+            if (fs.existsSync(destPath) && fs.statSync(destPath).isDirectory()) {
+                mergeDirectoriesRecursive(srcPath, destPath);
+            } else {
+                movePathSafe(srcPath, destPath);
+            }
+        } else {
+            if (!fs.existsSync(destPath)) {
+                movePathSafe(srcPath, destPath);
+            }
+        }
+    }
+    fs.rmSync(srcDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+}
+
+function movePathSafe(srcPath, destPath) {
+    try {
+        fs.renameSync(srcPath, destPath);
+    } catch (err) {
+        if (err && err.code === 'EXDEV') {
+            fs.cpSync(srcPath, destPath, { recursive: true });
+            fs.rmSync(srcPath, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        } else {
+            throw err;
+        }
+    }
+}
+
+/**
+ * Safely renames srcDir -> destDir:
+ * - Same exact path: no-op
+ * - Same directory modulo case (Windows / SMB NAS): two-step temp rename so case changes without data loss
+ * - Existing different destDir: recursive merge (never drops subfolders like site_master)
+ * - Non-existent destDir: direct rename (with EXDEV cross-device fallback)
+ */
+function renameOrMergeDirectory(srcDir, destDir) {
+    const resolvedSrc = path.resolve(srcDir);
+    const resolvedDest = path.resolve(destDir);
+    if (!fs.existsSync(resolvedSrc)) return false;
+
+    const srcBase = path.basename(resolvedSrc);
+    const destBase = path.basename(resolvedDest);
+    if (resolvedSrc === resolvedDest && srcBase === destBase) {
+        return true;
+    }
+
+    if (fs.existsSync(resolvedDest)) {
+        let sameInode = false;
+        try {
+            const srcStat = fs.statSync(resolvedSrc);
+            const destStat = fs.statSync(resolvedDest);
+            if (srcStat.ino && destStat.ino && srcStat.ino === destStat.ino && srcStat.dev === destStat.dev) {
+                sameInode = true;
+            }
+        } catch (e) {}
+
+        if (sameInode || resolvedSrc.toLowerCase() === resolvedDest.toLowerCase()) {
+            if (srcBase === destBase) return true;
+            const tmpPath = `${resolvedDest}.__renaming_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+            movePathSafe(resolvedSrc, tmpPath);
+            movePathSafe(tmpPath, resolvedDest);
+            return true;
+        }
+
+        mergeDirectoriesRecursive(resolvedSrc, resolvedDest);
+        return true;
+    }
+
+    const parent = path.dirname(resolvedDest);
+    if (!fs.existsSync(parent)) {
+        fs.mkdirSync(parent, { recursive: true });
+    }
+    movePathSafe(resolvedSrc, resolvedDest);
+    return true;
+}
+
 module.exports = {
     sanitizeClientFolderNamePart,
     buildClientFolderName,
@@ -432,6 +519,7 @@ module.exports = {
     resolveExistingFolder,
     resolveExistingClientFolder,
     findMatchingClientFoldersForDeletion,
+    renameOrMergeDirectory,
     resolveExistingEmployeeFolder,
     resolveExistingSiteFolder,
     getSiteMasterPath,
