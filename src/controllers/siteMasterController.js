@@ -4,9 +4,29 @@ const ClientMaster = require('../models/ClientMaster');
 const path = require('path');
 const fs = require('fs');
 
+const normalizeContactPersons = (raw) => {
+    let list = raw;
+    if (typeof raw === 'string') {
+        try {
+            list = JSON.parse(raw);
+        } catch (e) {
+            console.error('Parse error for contactPersons:', e);
+            return null;
+        }
+    }
+    if (!Array.isArray(list)) return [];
+    return list
+        .filter(cp => cp && (String(cp.name || '').trim() || String(cp.designation || '').trim() || String(cp.phone || '').trim()))
+        .map(cp => ({
+            name: String(cp.name || '').trim(),
+            designation: String(cp.designation || '').trim(),
+            phone: String(cp.phone || '').trim()
+        }));
+};
+
 const storeSiteMaster = async (req, res) => {
     try {
-        const { client, siteName, workForAppley, ledgerItems, contactPhone, siteAddress, siteLocation, stateName, stateCode, contactPersons, status } = req.body;
+        const { client, siteName, workForAppley, ledgerItems, contactPhone, siteAddress, siteLocation, stateName, stateCode, contactPersons, status, removedDocs } = req.body;
         const files = req.files;
 
         if (!client) {
@@ -105,12 +125,11 @@ const storeSiteMaster = async (req, res) => {
             processFiles(files.dailyReports, 'Daily_report');
         }
 
-        let parsedContactPersons = [];
+        const parsedContactPersons = contactPersons ? (normalizeContactPersons(contactPersons) || []) : [];
         let parsedLedgerItems = [];
         try {
-            if (contactPersons) parsedContactPersons = typeof contactPersons === 'string' ? JSON.parse(contactPersons) : contactPersons;
             if (ledgerItems) parsedLedgerItems = typeof ledgerItems === 'string' ? JSON.parse(ledgerItems) : ledgerItems;
-        } catch (e) { console.error('Parse error for arrays:', e); }
+        } catch (e) { console.error('Parse error for ledgerItems:', e); }
 
         const record = new SiteMaster({
             siteId: generatedSiteId,
@@ -155,12 +174,13 @@ const getSites = async (req, res) => {
                     { siteId: { $regex: search, $options: 'i' } },
                     { siteAddress: { $regex: search, $options: 'i' } },
                     { 'contactPersons.name': { $regex: search, $options: 'i' } },
+                    { 'contactPersons.designation': { $regex: search, $options: 'i' } },
                     { 'contactPersons.phone': { $regex: search, $options: 'i' } }
                 ]
             };
         }
         const sites = await SiteMaster.find(query)
-            .populate('client', 'clientName')
+            .populate('client', 'clientName clientId')
             .sort({ createdAt: -1 });
         res.json({ success: true, data: sites });
     } catch (error) {
@@ -222,7 +242,7 @@ const getSitesByLedger = async (req, res) => {
 const updateSiteMaster = async (req, res) => {
     try {
         const { id } = req.params;
-        const { client, siteName, workForAppley, ledgerItems, contactPhone, siteAddress, siteLocation, stateName, stateCode, contactPersons, status } = req.body;
+        const { client, siteName, workForAppley, ledgerItems, contactPhone, siteAddress, siteLocation, stateName, stateCode, contactPersons, status, removedDocs } = req.body;
         const files = req.files;
 
         const site = await SiteMaster.findById(id);
@@ -246,9 +266,8 @@ const updateSiteMaster = async (req, res) => {
         }
 
         if (contactPersons !== undefined) {
-            try {
-                site.contactPersons = typeof contactPersons === 'string' ? JSON.parse(contactPersons) : contactPersons;
-            } catch (e) { console.error('Parse error for contactPersons:', e); }
+            const normalizedContacts = normalizeContactPersons(contactPersons);
+            if (normalizedContacts !== null) site.contactPersons = normalizedContacts;
         }
 
         const {
@@ -275,6 +294,38 @@ const updateSiteMaster = async (req, res) => {
         const existingSiteDir = _resolveSiteFolder(siteMasterRoot, site.siteId, oldSubfolderCandidate);
         const actualOldSubfolder = path.basename(existingSiteDir);
         const targetSiteDir = path.join(siteMasterRoot, newSiteSubfolder);
+
+        if (removedDocs) {
+            let parsedRemoved = [];
+            try {
+                parsedRemoved = typeof removedDocs === 'string' ? JSON.parse(removedDocs) : removedDocs;
+            } catch (e) { console.error('Parse error for removedDocs:', e); }
+
+            if (Array.isArray(parsedRemoved) && parsedRemoved.length > 0 && Array.isArray(site.documents)) {
+                const removeSet = new Set(parsedRemoved.map(v => String(v || '').trim()).filter(Boolean));
+                const keptDocs = [];
+                site.documents.forEach(doc => {
+                    const docId = doc._id ? String(doc._id) : '';
+                    const docUrl = String(doc.url || '').trim();
+                    if ((docId && removeSet.has(docId)) || (docUrl && removeSet.has(docUrl))) {
+                        if (!doc.linkedDocumentId && doc.path) {
+                            try {
+                                const resolvedDocPath = path.resolve(doc.path);
+                                const resolvedRoot = path.resolve(clientDir);
+                                if (resolvedDocPath.startsWith(resolvedRoot) && fs.existsSync(resolvedDocPath)) {
+                                    fs.unlinkSync(resolvedDocPath);
+                                }
+                            } catch (unlinkErr) {
+                                console.warn('[SiteMaster] Failed to remove deleted site doc from disk:', unlinkErr.message);
+                            }
+                        }
+                    } else {
+                        keptDocs.push(doc);
+                    }
+                });
+                site.documents = keptDocs;
+            }
+        }
 
         if (actualOldSubfolder && actualOldSubfolder !== newSiteSubfolder && fs.existsSync(existingSiteDir)) {
             if (fs.existsSync(targetSiteDir)) {

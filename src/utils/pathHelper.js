@@ -110,10 +110,24 @@ function resolveExistingFolder(parentDir, desiredName) {
     return path.join(parentDir, desiredName);
 }
 
+function escapeRegExp(str) {
+    return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeFolderMatchKey(str) {
+    return String(str || '')
+        .trim()
+        .replace(/[<>:"/\\|?*]+/g, '_')
+        .replace(/[-_\s]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+}
+
 /**
  * Resolves an existing client folder inside client_master using:
  * 1. Exact/case-insensitive match on preferredFolderName (e.g. "100000-ACME INFRA")
- * 2. Prefix match on "<clientId>-" (e.g. "100000-...")
+ * 2. Prefix match on "<clientId>-" / "<clientId> " / "<clientId>_" (e.g. "100000-...")
  * 3. Legacy exact match on "<clientId>" (e.g. "00001")
  */
 function resolveExistingClientFolder(clientMasterRoot, clientShortId, preferredFolderName = '') {
@@ -133,8 +147,8 @@ function resolveExistingClientFolder(clientMasterRoot, clientShortId, preferredF
                 return path.join(clientMasterRoot, caseMatch);
             }
             if (idPrefix && idPrefix !== 'unknown_client') {
-                const lowerPrefix = (idPrefix + '-').toLowerCase();
-                const prefixMatch = entries.find(e => e.toLowerCase().startsWith(lowerPrefix));
+                const delimRegex = new RegExp(`^${escapeRegExp(idPrefix)}[-_\\s]+`, 'i');
+                const prefixMatch = entries.find(e => delimRegex.test(e));
                 if (prefixMatch) {
                     return path.join(clientMasterRoot, prefixMatch);
                 }
@@ -147,6 +161,112 @@ function resolveExistingClientFolder(clientMasterRoot, clientShortId, preferredF
         }
     } catch (e) {}
     return path.join(clientMasterRoot, desired);
+}
+
+/**
+ * Finds all directories inside clientMasterRoot belonging to a deleted client record.
+ * Handles "{id}-{name}", "{id} - {name}", "{id} {name}", "{id}_{name}", "{id}" only,
+ * exact record.folderName / storagePath basename, or exact clientName-only folders (safely).
+ */
+function findMatchingClientFoldersForDeletion(clientMasterRoot, record, otherClients = []) {
+    if (!clientMasterRoot || !record || !fs.existsSync(clientMasterRoot)) return [];
+    const resolvedRoot = path.resolve(clientMasterRoot);
+
+    const rawId = String(record.clientId || '').trim();
+    const idPrefix = rawId.includes('-') ? rawId.split('-')[0].trim() : rawId;
+    const rawName = String(record.clientName || '').trim();
+    const sanitizedName = rawName ? sanitizeClientFolderNamePart(rawName) : '';
+    const storedFolder = String(record.folderName || '').trim();
+    const storageBase = record.storagePath && path.basename(path.dirname(record.storagePath)).toLowerCase() === 'client_master'
+        ? path.basename(record.storagePath).trim()
+        : '';
+
+    const exactCandidates = new Set(
+        [
+            storedFolder,
+            storageBase,
+            rawId && rawName ? buildClientFolderName(rawId, rawName) : '',
+            rawId && rawName ? `${rawId}-${rawName}` : '',
+            rawId && rawName ? `${rawId} - ${rawName}` : '',
+            rawId && rawName ? `${rawId} ${rawName}` : '',
+            rawId && rawName ? `${rawId}_${rawName}` : '',
+            rawId
+        ]
+            .filter(Boolean)
+            .map(s => s.toLowerCase())
+    );
+
+    const normalizedCandidates = new Set(
+        [
+            storedFolder,
+            storageBase,
+            rawId && rawName ? `${rawId} ${sanitizedName}` : '',
+            rawId && rawName ? `${rawId} ${rawName}` : ''
+        ]
+            .filter(Boolean)
+            .map(normalizeFolderMatchKey)
+            .filter(Boolean)
+    );
+
+    const nameOnlyNormalized = new Set(
+        [rawName, sanitizedName]
+            .filter(Boolean)
+            .map(normalizeFolderMatchKey)
+            .filter(Boolean)
+    );
+
+    const otherNormalizedNames = new Set();
+    const otherClientIds = new Set();
+    for (const oc of (otherClients || [])) {
+        if (!oc) continue;
+        if (oc.clientId) otherClientIds.add(String(oc.clientId).trim().toLowerCase());
+        if (oc.clientName) otherNormalizedNames.add(normalizeFolderMatchKey(oc.clientName));
+        if (oc.folderName) otherNormalizedNames.add(normalizeFolderMatchKey(oc.folderName));
+    }
+
+    const idBoundaryRegex = idPrefix && idPrefix.toLowerCase() !== 'unknown_client'
+        ? new RegExp(`^${escapeRegExp(idPrefix)}(?:$|[-_\\s]+)`, 'i')
+        : null;
+
+    const matchedPaths = [];
+    try {
+        const dirents = fs.readdirSync(resolvedRoot, { withFileTypes: true });
+        for (const dirent of dirents) {
+            if (!dirent.isDirectory()) continue;
+            const entryName = dirent.name;
+            if (!entryName || entryName === '.' || entryName === '..') continue;
+
+            const entryLower = entryName.toLowerCase().trim();
+            const entryNorm = normalizeFolderMatchKey(entryName);
+
+            let isMatch = false;
+            if (exactCandidates.has(entryLower) || normalizedCandidates.has(entryNorm)) {
+                isMatch = true;
+            } else if (idBoundaryRegex && idBoundaryRegex.test(entryName)) {
+                isMatch = true;
+            } else if (nameOnlyNormalized.has(entryNorm) && !otherNormalizedNames.has(entryNorm)) {
+                // Only match a name-only folder (without ID) if its name doesn't match another client
+                // and doesn't start with another client's ID prefix
+                const startsWithOtherId = Array.from(otherClientIds).some(oid =>
+                    oid && new RegExp(`^${escapeRegExp(oid)}(?:$|[-_\\s]+)`, 'i').test(entryName)
+                );
+                if (!startsWithOtherId) {
+                    isMatch = true;
+                }
+            }
+
+            if (isMatch) {
+                const fullPath = path.resolve(resolvedRoot, entryName);
+                if (fullPath !== resolvedRoot && path.dirname(fullPath) === resolvedRoot) {
+                    matchedPaths.push(fullPath);
+                }
+            }
+        }
+    } catch (e) {
+        console.error('[pathHelper] Error scanning client_master directory for deletion:', e.message);
+    }
+
+    return matchedPaths;
 }
 
 /**
@@ -311,6 +431,7 @@ module.exports = {
     formatClientId,
     resolveExistingFolder,
     resolveExistingClientFolder,
+    findMatchingClientFoldersForDeletion,
     resolveExistingEmployeeFolder,
     resolveExistingSiteFolder,
     getSiteMasterPath,

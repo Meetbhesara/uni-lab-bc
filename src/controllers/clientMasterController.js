@@ -8,7 +8,8 @@ const {
     buildClientFolderName,
     getClientIdRangeForName,
     formatClientId,
-    resolveExistingClientFolder
+    resolveExistingClientFolder,
+    findMatchingClientFoldersForDeletion
 } = require('../utils/pathHelper');
 
 const getClientMasterStorageRoots = () => {
@@ -588,18 +589,36 @@ const deleteClientMaster = async (req, res) => {
         const SiteMaster = require('../models/SiteMaster');
         await SiteMaster.deleteMany({ client: _id });
 
-        // Delete physical files folder (supports both "<clientId>-<CAPITAL NAME>" and legacy "<clientId>" on Local/NAS)
-        const { activeClientRoot } = getClientMasterStorageRoots();
-        const candidateDir = resolveExistingClientFolder(
-            activeClientRoot,
-            record.clientId,
-            record.folderName || record.clientId
-        );
-        if ((record.folderName || record.clientId) && fs.existsSync(candidateDir)) {
-            fs.rmSync(candidateDir, { recursive: true, force: true });
+        // Delete physical client folder(s) across active/NAS/local client_master roots
+        // Handles "<id>-<name>", "<id> - <name>", "<id> <name>", "<id>_<name>", "<id>", or "<name>"
+        const { activeClientRoot, nasClientRoot, localClientRoot } = getClientMasterStorageRoots();
+        const storageParent = record.storagePath && path.basename(path.dirname(record.storagePath)).toLowerCase() === 'client_master'
+            ? path.dirname(record.storagePath)
+            : null;
+
+        const candidateRoots = Array.from(new Set(
+            [activeClientRoot, nasClientRoot, localClientRoot, '/volume1/myapp/client_master', storageParent]
+                .filter(Boolean)
+                .map(r => path.resolve(r))
+        )).filter(root => fs.existsSync(root));
+
+        const otherClients = await ClientMaster.find({}, { clientId: 1, folderName: 1, clientName: 1 }).lean();
+        const deletedFolders = [];
+
+        for (const rootDir of candidateRoots) {
+            const matchedDirs = findMatchingClientFoldersForDeletion(rootDir, record, otherClients);
+            for (const dirPath of matchedDirs) {
+                try {
+                    fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+                    deletedFolders.push(dirPath);
+                    console.log(`[ClientMaster Delete] Removed client folder: ${dirPath}`);
+                } catch (rmErr) {
+                    console.error(`[ClientMaster Delete] Failed to remove folder ${dirPath}:`, rmErr.message);
+                }
+            }
         }
 
-        res.json({ success: true, message: 'Client deleted successfully' });
+        res.json({ success: true, message: 'Client deleted successfully', deletedFolders });
         broadcast('client-changed', { action: 'deleted' });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });

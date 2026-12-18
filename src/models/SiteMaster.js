@@ -31,6 +31,7 @@ const SiteMasterSchema = new mongoose.Schema({
     },
     contactPersons: [{
         name: String,
+        designation: { type: String, trim: true, default: '' },
         phone: String
     }],
     siteAddress: {
