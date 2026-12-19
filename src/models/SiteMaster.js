@@ -20,6 +20,7 @@ const SiteMasterSchema = new mongoose.Schema({
         trim: true
     },
     ledgerItems: [{
+        workType: { type: String, trim: true, default: '' },
         ledger: { type: String, trim: true },
         shortName: { type: String, trim: true },
         amount: { type: Number, default: 0 },
