@@ -172,6 +172,7 @@ const getSites = async (req, res) => {
                 $or: [
                     { siteName: { $regex: search, $options: 'i' } },
                     { siteId: { $regex: search, $options: 'i' } },
+                    { workForAppley: { $regex: search, $options: 'i' } },
                     { siteAddress: { $regex: search, $options: 'i' } },
                     { 'contactPersons.name': { $regex: search, $options: 'i' } },
                     { 'contactPersons.designation': { $regex: search, $options: 'i' } },

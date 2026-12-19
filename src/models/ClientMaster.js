@@ -49,6 +49,7 @@ const ClientMasterSchema = new mongoose.Schema({
     },
     contactPerson: {
         name: String,
+        designation: { type: String, trim: true, default: '' },
         phone: String
     },
     panCard: {

@@ -196,6 +196,7 @@ const storeClientMaster = async (req, res) => {
             email,
             emails,
             contactPersonName,
+            contactPersonDesignation,
             contactPersonPhone,
             panCard,
             clientAddress,
@@ -296,6 +297,7 @@ const storeClientMaster = async (req, res) => {
                 emails: finalEmails,
                 contactPerson: {
                     name: contactPersonName || '',
+                    designation: contactPersonDesignation ? String(contactPersonDesignation).trim() : '',
                     phone: contactPersonPhone || ''
                 },
                 panCard,
@@ -365,7 +367,7 @@ const updateClientMaster = async (req, res) => {
         if (!oldRecord) return res.status(404).json({ success: false, message: 'Client not found' });
 
         const {
-            clientName, refNo, clientGroup, group, email, emails, contactPersonName, contactPersonPhone, panCard, clientAddress, gstNo, msmeNo, pincode, district, state, contactNumbers
+            clientName, refNo, clientGroup, group, email, emails, contactPersonName, contactPersonDesignation, contactPersonPhone, panCard, clientAddress, gstNo, msmeNo, pincode, district, state, contactNumbers
         } = req.body;
         const files = req.files;
 
@@ -479,9 +481,12 @@ const updateClientMaster = async (req, res) => {
             ...(Array.isArray(oldRecord.contactNumbers) ? oldRecord.contactNumbers : [])
         ].filter(Boolean);
 
-        if (contactPersonName !== undefined || contactPersonPhone !== undefined) {
+        if (contactPersonName !== undefined || contactPersonDesignation !== undefined || contactPersonPhone !== undefined) {
             oldRecord.contactPerson = {
                 name: contactPersonName !== undefined ? contactPersonName : (oldRecord.contactPerson || {}).name,
+                designation: contactPersonDesignation !== undefined
+                    ? String(contactPersonDesignation).trim()
+                    : ((oldRecord.contactPerson || {}).designation || ''),
                 phone: contactPersonPhone !== undefined ? contactPersonPhone : (oldRecord.contactPerson || {}).phone
             };
         }
