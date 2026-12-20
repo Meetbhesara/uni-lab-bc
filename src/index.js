@@ -59,6 +59,7 @@ app.use('/api/vehicle-master', vehicleMasterRoutes);
 app.use('/api/employee-master', employeeMasterRoutes);
 app.use('/api/client-master', clientMasterRoutes);
 app.use('/api/site-master', siteMasterRoutes);
+app.use('/api/master-options', require('./routes/masterOptionRoutes'));
 app.use('/api/schedule-master', scheduleMasterRoutes);
 app.use('/api/instrument-master', instrumentMasterRoutes);
 app.use('/api/company-master', companyMasterRoutes);
