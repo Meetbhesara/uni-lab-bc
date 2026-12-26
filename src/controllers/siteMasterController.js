@@ -860,6 +860,67 @@ const uploadRevision = async (req, res) => {
 };
 
 
+const addSiteWorkType = async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ success: false, message: 'Invalid site ID' });
+        }
+        const rawWorkType = String(req.body?.workType || '').trim();
+        if (!rawWorkType) {
+            return res.status(400).json({ success: false, message: 'Type of work is required' });
+        }
+        if (rawWorkType.length > 120) {
+            return res.status(400).json({ success: false, message: 'Type of work must be 120 characters or less' });
+        }
+
+        const userId = req.user && (req.user.id || req.user._id);
+        const User = require('../models/User');
+        const dbUser = userId ? await User.findById(userId).select('isAdmin isSuperAdmin') : null;
+        if (!dbUser || (!dbUser.isAdmin && !dbUser.isSuperAdmin)) {
+            return res.status(403).json({ success: false, message: 'Forbidden: Admins only' });
+        }
+
+        const site = await SiteMaster.findById(id);
+        if (!site) {
+            return res.status(404).json({ success: false, message: 'Site not found' });
+        }
+
+        const existingTokens = String(site.workForAppley || '')
+            .split(',')
+            .map(w => w.trim())
+            .filter(Boolean);
+        const seen = new Set(existingTokens.map(w => w.toLowerCase()));
+        if (!seen.has(rawWorkType.toLowerCase())) {
+            existingTokens.push(rawWorkType);
+            site.workForAppley = existingTokens.join(', ');
+            await site.save();
+        }
+
+        const MasterOption = require('../models/MasterOption');
+        await MasterOption.findOneAndUpdate(
+            { category: 'workType', normalizedValue: rawWorkType.toLowerCase() },
+            {
+                $set: {
+                    value: rawWorkType,
+                    isHidden: false,
+                    hiddenBy: null,
+                    hiddenByName: '',
+                    hiddenByEmail: '',
+                    hiddenAt: null
+                },
+                $setOnInsert: { createdBy: dbUser._id }
+            },
+            { upsert: true }
+        );
+
+        res.json({ success: true, workType: rawWorkType, data: site });
+    } catch (error) {
+        console.error('addSiteWorkType error:', error.message);
+        res.status(500).json({ success: false, message: 'Failed to add type of work to site' });
+    }
+};
+
 module.exports = {
     storeSiteMaster,
     getSites,
@@ -872,6 +933,7 @@ module.exports = {
     getAllGlobalDocuments,
     updateDocumentStatus,
     uploadRevision,
-    deleteGlobalDocument
+    deleteGlobalDocument,
+    addSiteWorkType
 };
 

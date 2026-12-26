@@ -1,5 +1,7 @@
 const ScheduleMaster = require('../models/ScheduleMaster');
 
+const MONTH_TYPE_REGEX = /month/i;
+
 /**
  * Auto-generates missing daily schedules for active MONTH contracts.
  * It fills in any gaps (including today) between the last generated schedule date and the current date,
@@ -24,7 +26,7 @@ const autoGenerateMonthSchedules = async () => {
 
         // Find all MONTH schedules that are active (not Paused or Rejected) and were scheduled in the past
         const activeMonthSchedules = await ScheduleMaster.find({
-            scheduleType: 'MONTH',
+            scheduleType: MONTH_TYPE_REGEX,
             contractCancelled: { $ne: true },
             status: { $nin: ['Deactive', 'deactive'] },
             monthGroupId: { $nin: Array.from(cancelledGroupSet) },
@@ -78,7 +80,7 @@ const autoGenerateMonthSchedules = async () => {
                         instruments: doc.instruments,
                         status: doc.status ? (doc.status.toLowerCase() === 'active' ? 'Active' : (doc.status.toLowerCase() === 'deactive' ? 'Deactive' : doc.status)) : 'Active',
                         dayStatus: 'Scheduled',
-                        scheduleType: 'MONTH',
+                        scheduleType: doc.scheduleType || 'MONTH',
                         monthGroupId: doc.monthGroupId
                     });
                     await newSchedule.save();

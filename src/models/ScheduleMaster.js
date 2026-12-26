@@ -71,8 +71,8 @@ const ScheduleMasterSchema = new mongoose.Schema({
     },
     scheduleType: {
         type: String,
-        enum: ['VISIT', 'MONTH', 'TOPOGRAPHY SURVEY', 'POINT MARKING', ''],
-        default: 'VISIT'
+        trim: true,
+        default: ''
     },
     quantity: {
         type: Number,

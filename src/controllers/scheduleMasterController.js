@@ -9,6 +9,9 @@ const { broadcast } = require('../utils/sseManager');
 const { sendWhatsapp } = require('../utils/whatsappService');
 const { isAutoWhatsappEnabled } = require('../utils/autoWhatsappSettings');
 
+const MONTH_TYPE_REGEX = /month/i;
+const isMonthScheduleType = (val) => MONTH_TYPE_REGEX.test(String(val || '').trim());
+
 const getIstDateRange = (dateInput) => {
     const d = new Date(dateInput);
     const istDateString = d.toLocaleDateString('en-US', { timeZone: 'Asia/Kolkata' });
@@ -30,7 +33,7 @@ const createSchedule = async (req, res) => {
             });
         }
 
-        if (scheduleType === 'MONTH' && endDate) {
+        if (isMonthScheduleType(scheduleType) && endDate) {
             const start = new Date(scheduleDate);
             if (req.body.skipToday) {
                 start.setDate(start.getDate() + 1);
@@ -38,7 +41,7 @@ const createSchedule = async (req, res) => {
             const end = new Date(endDate);
             // Find the highest monthGroupId globally across all schedules
             const lastGroup = await ScheduleMaster.findOne({
-                scheduleType: 'MONTH'
+                scheduleType: MONTH_TYPE_REGEX
             }).sort({ monthGroupId: -1 });
 
             const newGroupId = (lastGroup && lastGroup.monthGroupId) ? lastGroup.monthGroupId + 1 : 1;
@@ -142,7 +145,7 @@ const createSchedule = async (req, res) => {
         }
         const populated = await ScheduleMaster.findById(schedule._id)
             .populate('client', 'clientName clientId')
-            .populate('site', 'siteName siteId siteAddress siteLocation stateName stateCode ledgerItems')
+            .populate('site', 'siteName siteId siteAddress siteLocation stateName stateCode workForAppley ledgerItems contactPersons contactPhone')
                .populate('operative', 'name phone')
             .populate('helpers', 'name phone')
             .populate('vehicle', 'vehicleNumber vehicleName vehiclePhotos')
@@ -488,11 +491,11 @@ const updateSchedule = async (req, res) => {
         }
         // ─────────────────────────────────────────────────────────────────────────
 
-        if (updates.scheduleType === 'MONTH' && updates.endDate) {
+        if (isMonthScheduleType(updates.scheduleType) && updates.endDate) {
             const existingSchedule = await ScheduleMaster.findById(id);
             if (existingSchedule && !existingSchedule.monthGroupId) {
                 const lastGroup = await ScheduleMaster.findOne({
-                    scheduleType: 'MONTH'
+                    scheduleType: MONTH_TYPE_REGEX
                 }).sort({ monthGroupId: -1 });
                 updates.monthGroupId = (lastGroup && lastGroup.monthGroupId) ? lastGroup.monthGroupId + 1 : 1;
             }
@@ -509,7 +512,7 @@ const updateSchedule = async (req, res) => {
             { new: true, runValidators: false }
         )
             .populate('client', 'clientName clientId')
-            .populate('site', 'siteName siteId siteAddress siteLocation stateName stateCode ledgerItems contactPersons contactPhone')
+            .populate('site', 'siteName siteId siteAddress siteLocation stateName stateCode workForAppley ledgerItems contactPersons contactPhone')
             .populate('operative', 'name phone')
             .populate('helpers', 'name phone')
             .populate('vehicle', 'vehicleNumber vehicleName vehiclePhotos')
@@ -520,7 +523,7 @@ const updateSchedule = async (req, res) => {
         }
 
         // Cascade resource updates to future uncompleted schedules in the same month contract
-        if (schedule.scheduleType === 'MONTH' && schedule.monthGroupId && schedule.scheduleDate) {
+        if (isMonthScheduleType(schedule.scheduleType) && schedule.monthGroupId && schedule.scheduleDate) {
             const cascadeUpdates = {};
             if (updates.operative !== undefined) cascadeUpdates.operative = updates.operative;
             if (updates.helpers !== undefined) cascadeUpdates.helpers = updates.helpers;
@@ -537,7 +540,7 @@ const updateSchedule = async (req, res) => {
         }
 
         // Logic for "Include Sunday" from operative allocation
-        if (req.body.includeSunday === true && schedule.scheduleType === 'MONTH' && schedule.scheduleDate) {
+        if (req.body.includeSunday === true && isMonthScheduleType(schedule.scheduleType) && schedule.scheduleDate) {
             const currentDay = new Date(schedule.scheduleDate);
             if (currentDay.getDay() === 6) { // If it's Saturday
                 const nextSunday = new Date(currentDay);
@@ -547,7 +550,7 @@ const updateSchedule = async (req, res) => {
                     client: schedule.client._id,
                     site: schedule.site._id,
                     scheduleDate: nextSunday,
-                    scheduleType: 'MONTH'
+                    scheduleType: MONTH_TYPE_REGEX
                 });
 
                 if (!existingSunday) {
@@ -562,7 +565,7 @@ const updateSchedule = async (req, res) => {
                         instruments: schedule.instruments ? schedule.instruments.map(i => i._id) : [],
                         ledger: schedule.ledger,
                         amount: schedule.amount,
-                        scheduleType: 'MONTH',
+                        scheduleType: schedule.scheduleType || 'MONTH',
                         monthGroupId: schedule.monthGroupId,
                         dayStatus: 'Scheduled',
                         status: 'Active'
@@ -727,7 +730,7 @@ const getSchedules = async (req, res) => {
         const overdueSchedules = await ScheduleMaster.find({
             scheduleDate: { $gte: cronCutoffDate, $lt: todayStart },
             dayStatus: { $nin: ['Completed', 'Rejected'] },
-            scheduleType: { $ne: 'MONTH' },
+            scheduleType: { $not: MONTH_TYPE_REGEX },
             operative: null // ONLY roll over if operative is unassigned
         });
 
@@ -779,7 +782,7 @@ const getSchedules = async (req, res) => {
         const cancelledGroupSet = new Set(cancelledGroups.map(Number));
 
         const activeMonthSchedules = await ScheduleMaster.find({
-            scheduleType: 'MONTH',
+            scheduleType: MONTH_TYPE_REGEX,
             contractCancelled: { $ne: true },
             status: { $nin: ['Deactive', 'deactive'] },
             monthGroupId: { $nin: Array.from(cancelledGroupSet) },
@@ -820,7 +823,7 @@ const getSchedules = async (req, res) => {
                             instruments: doc.instruments,
                             status: doc.status ? (doc.status.toLowerCase() === 'active' ? 'Active' : (doc.status.toLowerCase() === 'deactive' ? 'Deactive' : doc.status)) : 'Active',
                             dayStatus: 'Scheduled',
-                            scheduleType: 'MONTH',
+                            scheduleType: doc.scheduleType || 'MONTH',
                             monthGroupId: doc.monthGroupId
                         });
                         await newSchedule.save();
@@ -952,7 +955,7 @@ const getSchedules = async (req, res) => {
 
         const schedules = await ScheduleMaster.find(filter)
             .populate('client', 'clientName clientId clientAddress gstNo state contactPerson contactNumbers')
-            .populate('site', 'siteName siteId siteAddress siteLocation stateName stateCode ledgerItems contactPersons contactPhone')
+            .populate('site', 'siteName siteId siteAddress siteLocation stateName stateCode workForAppley ledgerItems contactPersons contactPhone')
             .populate('operative', 'name phone')
             .populate('helpers', 'name phone')
             .populate('vehicle', 'vehicleNumber vehicleName vehiclePhotos')
@@ -1089,7 +1092,7 @@ const getSitesByClient = async (req, res) => {
         const sites = await SiteMaster.find({ 
             client: new mongoose.Types.ObjectId(clientId),
             status: 'Active' 
-        }).select('siteName siteAddress stateName stateCode contactPersons contactPhone ledgerItems');
+        }).select('siteId siteName workForAppley siteAddress stateName stateCode contactPersons contactPhone ledgerItems');
 
         console.log(`Found ${sites.length} sites for client ${clientId}`);
 
@@ -1189,7 +1192,7 @@ const restoreRejectedSchedule = async (req, res) => {
 
         const { restoreScope } = req.body; // 'day' | 'contract'
 
-        if (schedule.scheduleType === 'MONTH' && schedule.monthGroupId && restoreScope === 'contract') {
+        if (isMonthScheduleType(schedule.scheduleType) && schedule.monthGroupId && restoreScope === 'contract') {
             const updates = {
                 dayStatus: 'Scheduled',
                 rejectReason: null,
@@ -1256,7 +1259,7 @@ const rejectSchedule = async (req, res) => {
         // Entire Monthly Contract Cancellation Flow
         // Only allowed for MONTH type schedules, requires exact password 'Dskanak@1966'
         // -------------------------------------------------------------------------
-        const isEntireCancel = schedule.scheduleType === 'MONTH' && rejectScope === 'entire';
+        const isEntireCancel = isMonthScheduleType(schedule.scheduleType) && rejectScope === 'entire';
 
         if (isEntireCancel) {
             if (password !== 'Dskanak@1966') {
@@ -1656,7 +1659,7 @@ const pauseMonth = async (req, res) => {
             client,
             site,
             monthGroupId,
-            scheduleType: 'MONTH',
+            scheduleType: MONTH_TYPE_REGEX,
             dayStatus: 'Scheduled',
             scheduleDate: { $gte: today }
         }, { $set: { dayStatus: 'Paused' } });
@@ -1681,7 +1684,7 @@ const resumeMonth = async (req, res) => {
             client,
             site,
             monthGroupId,
-            scheduleType: 'MONTH',
+            scheduleType: MONTH_TYPE_REGEX,
             dayStatus: 'Paused',
             scheduleDate: { $lte: end, $gte: today }
         }, { $set: { dayStatus: 'Scheduled' } });
@@ -1691,7 +1694,7 @@ const resumeMonth = async (req, res) => {
             client,
             site,
             monthGroupId,
-            scheduleType: 'MONTH',
+            scheduleType: MONTH_TYPE_REGEX,
             dayStatus: 'Paused',
             scheduleDate: { $gt: end }
         });
@@ -1701,7 +1704,7 @@ const resumeMonth = async (req, res) => {
             client,
             site,
             monthGroupId,
-            scheduleType: 'MONTH'
+            scheduleType: MONTH_TYPE_REGEX
         }).sort({ scheduleDate: -1 });
 
         let startGenerate = new Date(today);
@@ -1722,7 +1725,7 @@ const resumeMonth = async (req, res) => {
             
             schedulesToInsert.push({
                 client, site, scheduleDate: new Date(d), workForAppley,
-                operative, ledger, amount, scheduleType: 'MONTH',
+                operative, ledger, amount, scheduleType: lastSchedule?.scheduleType || 'MONTH',
                 monthGroupId: groupToUse,
                 dayStatus: 'Scheduled', status: 'Active'
             });

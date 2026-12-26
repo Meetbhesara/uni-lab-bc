@@ -113,8 +113,10 @@ router.post('/', upload.fields([
     { name: 'data', maxCount: 30 }
 ]), storeSiteMaster);
 
-const { uploadRevision } = require('../controllers/siteMasterController');
+const { uploadRevision, addSiteWorkType } = require('../controllers/siteMasterController');
+const auth = require('../middlewares/auth');
 router.post('/upload-revision', upload.single('document'), uploadRevision);
+router.post('/:id/work-type', auth, addSiteWorkType);
 
 router.put('/document-status', updateDocumentStatus);
 router.delete('/delete-document/:id', deleteGlobalDocument);
